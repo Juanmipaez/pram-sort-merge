@@ -14,7 +14,17 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu))
 
 .PHONY: all test clean
 
-all: $(C_OBJS) $(CUDA_OBJS)
+PROGS := $(BUILD)/show
+TESTS := $(BUILD)/test_keys
+
+all: $(C_OBJS) $(CUDA_OBJS) $(PROGS)
+
+$(BUILD)/show: $(BUILD)/show.o $(BUILD)/io.o
+	$(CC) $(CFLAGS) $^ -o $@ -lm
+
+$(BUILD)/test_%: tests/test_%.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Isrc $< -o $@ -lm
 
 $(BUILD)/%.o: src/%.c
 	@mkdir -p $(@D)
@@ -24,10 +34,10 @@ $(BUILD)/$(ARCH)/%.cu.o: src/%.cu
 	@mkdir -p $(@D)
 	$(NVCC) $(NVCCFLAGS) -c $< -o $@
 
-test: all
-	@echo "No tests yet."
+test: all $(TESTS)
+	@for t in $(TESTS); do ./$$t || exit 1; done
 
 clean:
 	rm -rf $(BUILD)
 
--include $(C_OBJS:.o=.d) $(CUDA_OBJS:.o=.d)
+-include $(C_OBJS:.o=.d) $(CUDA_OBJS:.o=.d) $(TESTS:=.d)
