@@ -1,0 +1,15 @@
+--- run started 2026-12-22T15:25:58-05:00
+kernel: 7.3.8-1-cachyos
+gpu: NVIDIA GeForce RTX 5070 Laptop GPU, 620.85.02, 8151 MiB, 5, 16
+gpu max clocks (sm, mem): 3090 MHz, 12001 MHz
+gpu power limit: [N/A]
+gpu at start (pstate, temp, power, sm clock): P2, 51.72, 10.63 W, 1537 MHz
+cuda: Cuda compilation tools, release 13.5, V13.5.79
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+platform_profile: balanced
+on AC: 1
+memory: 30 GiB
+parts: all
+load average at start: 0.94 1.11 1.18 1/1678 638220
+gpu at end (pstate, temp, power, sm clock): P4, 56.69, 18.12 W, 390 MHz
+load average at end: 1.48 1.44 1.31 1/1644 645979
