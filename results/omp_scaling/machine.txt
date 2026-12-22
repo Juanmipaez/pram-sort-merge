@@ -1,0 +1,38 @@
+--- run started 2026-12-22T09:55:38-05:00
+kernel: 7.3.8-1-cachyos
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+P-cores: 0-7  E-cores: 8-23
+platform_profile: balanced
+governor: powersave
+epp: balance_performance
+on AC: 1
+memory: 30 GiB
+compiler: gcc (GCC) 16.2.1 20261122
+load average at start: 1.36 3.56 3.85 1/1725 1562489
+load average at end: 3.75 4.50 4.62 1/1688 1587659
+--- run started 2026-12-22T10:19:52-05:00
+kernel: 7.3.8-1-cachyos
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+P-cores: 0-7  E-cores: 8-23
+platform_profile: balanced
+governor: powersave
+epp: balance_performance
+on AC: 1
+memory: 30 GiB
+compiler: gcc (GCC) 16.2.1 20261122
+configurations: close-active
+load average at start: 1.40 3.21 4.08 1/1701 1824852
+load average at end: 13.07 10.34 7.38 1/1699 1833966
+--- run started 2026-12-22T10:36:04-05:00
+kernel: 7.3.8-1-cachyos
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+P-cores: 0-7  E-cores: 8-23
+platform_profile: balanced
+governor: powersave
+epp: balance_performance
+on AC: 1
+memory: 30 GiB
+compiler: gcc (GCC) 16.2.1 20261122
+configurations: bandwidth-sizes
+load average at start: 1.56 4.04 5.41 1/1702 1842918
+load average at end: 12.13 7.00 6.32 1/1695 1845222

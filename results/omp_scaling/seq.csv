@@ -1,0 +1,11 @@
+date,implementation,variant,dataset,n,threads,reps,median_ms,min_ms,max_ms,gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,omp_wait_policy,compiler
+2026-12-22T09:55:41-0500,seq,merge-branchless,data/spotify/a.u64+data/spotify/b.u64,20321904,1,7,29.505,29.393,29.649,11.020,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:02-0500,seq,merge-branchless,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,200000000,1,7,277.666,277.471,277.771,11.525,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:04-0500,seq,merge-branchy,data/spotify/a.u64+data/spotify/b.u64,20321904,1,7,16.252,16.175,17.154,20.007,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:27-0500,seq,merge-branchy,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,200000000,1,7,613.787,612.791,614.451,5.214,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:28-0500,seq,merge-branchy,data/spotify/a.u64+data/spotify/b.u64,1000000,1,7,1.367,1.350,1.382,11.703,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:30-0500,seq,merge-branchy,data/spotify/a.u64+data/spotify/b.u64,4000000,1,7,3.847,3.799,3.985,16.638,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:31-0500,seq,merge-branchless,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,1000000,1,7,1.386,1.378,1.387,11.541,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:32-0500,seq,merge-branchless,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,4000000,1,7,5.735,5.701,5.753,11.160,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:35-0500,seq,merge-branchless,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,20000000,1,7,27.934,27.904,27.961,11.456,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-22T09:56:41-0500,seq,merge-branchless,data/synthetic/random_a_100M.u64+data/synthetic/random_b_100M.u64,50000000,1,7,69.544,69.471,69.570,11.503,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122

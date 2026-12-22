@@ -18,6 +18,11 @@ make && build/show flights --check && build/show spotify --check
 
 The key format is described in [docs/keys.md](docs/keys.md).
 
+## Results so far
+
+- [CREW MERGE on 24 CPU cores (OpenMP)](docs/omp_scaling.md): memory-bandwidth bound from ~8 threads;
+  3.95× over SEQUENTIAL MERGE on 200 M random keys, 2.52× on the Spotify merge.
+
 ## Credits
 
 This project grew out of two course projects for Computación Paralela (UNAL, 2026-2) by
