@@ -1,0 +1,185 @@
+#define _GNU_SOURCE /* sched_getaffinity, CPU_SET */
+
+#include "bench.h"
+
+#include <omp.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define HEADER "date,implementation,variant,dataset,n,threads,reps,median_ms,min_ms,max_ms," \
+               "gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,compiler"
+
+#if defined(__clang__)
+#define COMPILER "clang " __clang_version__
+#elif defined(__GNUC__)
+#define COMPILER "gcc " __VERSION__
+#else
+#define COMPILER "unknown"
+#endif
+
+double bench_now(void)
+{
+    return omp_get_wtime();
+}
+
+static int compare_double(const void *x, const void *y)
+{
+    double a = *(const double *)x, b = *(const double *)y;
+    return (a > b) - (a < b);
+}
+
+void bench_stats(const double *x, int n, double *median, double *min, double *max)
+{
+    double *s = malloc((size_t)n * sizeof *s);
+    if (!s) {
+        perror("malloc");
+        exit(EXIT_FAILURE);
+    }
+    memcpy(s, x, (size_t)n * sizeof *s);
+    qsort(s, (size_t)n, sizeof *s, compare_double);
+    *median = n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+    *min = s[0];
+    *max = s[n - 1];
+    free(s);
+}
+
+static void cpu_model(char *buf, size_t len)
+{
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    char line[512];
+    snprintf(buf, len, "unknown");
+    while (f && fgets(line, sizeof line, f)) {
+        char *colon = strchr(line, ':');
+        if (strncmp(line, "model name", 10) == 0 && colon) {
+            snprintf(buf, len, "%s", colon + 2);
+            buf[strcspn(buf, "\n")] = '\0';
+            break;
+        }
+    }
+    if (f)
+        fclose(f);
+}
+
+/* Parses a Linux CPU list ("0-7,16") into set. Returns 0 if the file is missing. */
+static int read_cpulist(const char *path, cpu_set_t *set)
+{
+    FILE *f = fopen(path, "r");
+    char buf[256];
+    CPU_ZERO(set);
+    if (!f)
+        return 0;
+    int ok = fgets(buf, sizeof buf, f) != NULL;
+    fclose(f);
+    for (char *p = buf; ok && *p && *p != '\n';) {
+        char *end;
+        long lo = strtol(p, &end, 10), hi = lo;
+        if (*end == '-')
+            hi = strtol(end + 1, &end, 10);
+        for (long c = lo; c <= hi && c < CPU_SETSIZE; c++)
+            CPU_SET(c, set);
+        p = *end == ',' ? end + 1 : end;
+    }
+    return ok;
+}
+
+/* The process's CPU affinity as a CPU list, and "P", "E" or "P+E" (hybrid
+ * Intel CPUs list their core types in sysfs; "?" elsewhere). */
+static void affinity(char *buf, size_t len, const char **core_type)
+{
+    cpu_set_t mask, p_cores, e_cores;
+    size_t used = 0;
+    int any_p = 0, any_e = 0;
+    int known = read_cpulist("/sys/devices/cpu_core/cpus", &p_cores)
+              & read_cpulist("/sys/devices/cpu_atom/cpus", &e_cores);
+
+    buf[0] = '\0';
+    if (sched_getaffinity(0, sizeof mask, &mask) != 0) {
+        snprintf(buf, len, "?");
+        *core_type = "?";
+        return;
+    }
+    for (int c = 0; c < CPU_SETSIZE; c++) {
+        if (!CPU_ISSET(c, &mask))
+            continue;
+        int last = c;
+        while (last + 1 < CPU_SETSIZE && CPU_ISSET(last + 1, &mask))
+            last++;
+        used += (size_t)snprintf(buf + used, used < len ? len - used : 0,
+                                 last > c ? "%s%d-%d" : "%s%d", used ? "," : "", c, last);
+        for (int i = c; i <= last; i++) {
+            any_p |= CPU_ISSET(i, &p_cores);
+            any_e |= CPU_ISSET(i, &e_cores);
+        }
+        c = last;
+    }
+    *core_type = !known ? "?" : any_p && any_e ? "P+E" : any_p ? "P" : any_e ? "E" : "?";
+}
+
+/* Writes s as a CSV field, quoted if needed. */
+static void put_field(FILE *f, const char *s, int last)
+{
+    if (strpbrk(s, ",\"\n")) {
+        fputc('"', f);
+        for (; *s; s++) {
+            if (*s == '"')
+                fputc('"', f);
+            fputc(*s, f);
+        }
+        fputc('"', f);
+    } else {
+        fputs(s, f);
+    }
+    fputc(last ? '\n' : ',', f);
+}
+
+void bench_append_csv(const char *path, const BenchResult *r)
+{
+    char first[1024] = "";
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fgets(first, sizeof first, f))
+            first[strcspn(first, "\n")] = '\0';
+        fclose(f);
+        if (first[0] && strcmp(first, HEADER) != 0) {
+            fprintf(stderr, "%s: different columns, not appending\n", path);
+            exit(EXIT_FAILURE);
+        }
+    }
+    f = fopen(path, "a");
+    if (!f) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+    if (!first[0])
+        fprintf(f, "%s\n", HEADER);
+
+    char date[64], cpu[256], aff[256], num[64];
+    const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND");
+    time_t now = time(NULL);
+    strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S%z", localtime(&now));
+    cpu_model(cpu, sizeof cpu);
+    affinity(aff, sizeof aff, &core_type);
+
+    put_field(f, date, 0);
+    put_field(f, r->implementation, 0);
+    put_field(f, r->variant, 0);
+    put_field(f, r->dataset, 0);
+    fprintf(f, "%zu,%d,%d,%.3f,%.3f,%.3f,", r->n, r->threads, r->reps,
+            r->median_ms, r->min_ms, r->max_ms);
+    if (r->gbps >= 0)
+        snprintf(num, sizeof num, "%.3f", r->gbps);
+    else
+        num[0] = '\0';
+    put_field(f, num, 0);
+    put_field(f, r->check_ok ? "ok" : "FAIL", 0);
+    put_field(f, cpu, 0);
+    put_field(f, aff, 0);
+    put_field(f, core_type, 0);
+    put_field(f, places ? places : "", 0);
+    put_field(f, bind ? bind : "", 0);
+    put_field(f, COMPILER, 1);
+    fclose(f);
+}
