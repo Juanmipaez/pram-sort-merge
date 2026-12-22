@@ -154,14 +154,3 @@ void crew_merge_omp(const uint64_t *a, size_t r, const uint64_t *b, size_t s,
         free(thread);
     }
 }
-
-void crew_trace_free(CrewTrace *trace)
-{
-    free(trace->pa);
-    free(trace->pb);
-    free(trace->v);
-    free(trace->qx);
-    free(trace->qy);
-    free(trace->thread);
-    *trace = (CrewTrace){ 0 };
-}

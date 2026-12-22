@@ -11,6 +11,9 @@
 
 #define HEADER "date,implementation,variant,dataset,n,threads,reps,median_ms,min_ms,max_ms," \
                "gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,omp_wait_policy,compiler"
+#define GPU_HEADER "date,implementation,variant,dataset,n,blocks,threads_per_block,p,reps," \
+                   "h2d_ms,v_ms,merge_ms,d2h_ms,kernel_ms,kernel_min_ms,kernel_max_ms," \
+                   "total_ms,total_min_ms,total_max_ms,gbps,check,gpu,cuda,cpu,compiler"
 
 #if defined(__clang__)
 #define COMPILER "clang " __clang_version__
@@ -151,7 +154,9 @@ static void put_field(FILE *f, const char *s, int last)
     fputc(last ? '\n' : ',', f);
 }
 
-void bench_append_csv(const char *path, const BenchResult *r)
+/* Opens path for appending, writing header first if the file is new. Exits if
+ * the file already has a different header. */
+static FILE *open_csv(const char *path, const char *header)
 {
     char first[1024] = "";
     FILE *f = fopen(path, "r");
@@ -159,7 +164,7 @@ void bench_append_csv(const char *path, const BenchResult *r)
         if (fgets(first, sizeof first, f))
             first[strcspn(first, "\n")] = '\0';
         fclose(f);
-        if (first[0] && strcmp(first, HEADER) != 0) {
+        if (first[0] && strcmp(first, header) != 0) {
             fprintf(stderr, "%s: different columns, not appending\n", path);
             exit(EXIT_FAILURE);
         }
@@ -170,27 +175,43 @@ void bench_append_csv(const char *path, const BenchResult *r)
         exit(EXIT_FAILURE);
     }
     if (!first[0])
-        fprintf(f, "%s\n", HEADER);
+        fprintf(f, "%s\n", header);
+    return f;
+}
 
-    char date[64], cpu[256], aff[256], num[64];
-    const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND"),
-               *wait = getenv("OMP_WAIT_POLICY");
+static void put_date(FILE *f)
+{
+    char date[64];
     time_t now = time(NULL);
     strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S%z", localtime(&now));
+    put_field(f, date, 0);
+}
+
+/* x with 3 decimals, or an empty field if x < 0. */
+static void put_ms(FILE *f, double x, int last)
+{
+    char num[64] = "";
+    if (x >= 0)
+        snprintf(num, sizeof num, "%.3f", x);
+    put_field(f, num, last);
+}
+
+void bench_append_csv(const char *path, const BenchResult *r)
+{
+    FILE *f = open_csv(path, HEADER);
+    char cpu[256], aff[256];
+    const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND"),
+               *wait = getenv("OMP_WAIT_POLICY");
     cpu_model(cpu, sizeof cpu);
     affinity(r->threads, aff, sizeof aff, &core_type);
 
-    put_field(f, date, 0);
+    put_date(f);
     put_field(f, r->implementation, 0);
     put_field(f, r->variant, 0);
     put_field(f, r->dataset, 0);
     fprintf(f, "%zu,%d,%d,%.3f,%.3f,%.3f,", r->n, r->threads, r->reps,
             r->median_ms, r->min_ms, r->max_ms);
-    if (r->gbps >= 0)
-        snprintf(num, sizeof num, "%.3f", r->gbps);
-    else
-        num[0] = '\0';
-    put_field(f, num, 0);
+    put_ms(f, r->gbps, 0);
     put_field(f, r->check_ok ? "ok" : "FAIL", 0);
     put_field(f, cpu, 0);
     put_field(f, aff, 0);
@@ -198,6 +219,37 @@ void bench_append_csv(const char *path, const BenchResult *r)
     put_field(f, places ? places : "", 0);
     put_field(f, bind ? bind : "", 0);
     put_field(f, wait ? wait : "", 0);
+    put_field(f, COMPILER, 1);
+    fclose(f);
+}
+
+void bench_append_gpu_csv(const char *path, const GpuBenchResult *r)
+{
+    FILE *f = open_csv(path, GPU_HEADER);
+    char cpu[256];
+    cpu_model(cpu, sizeof cpu);
+
+    put_date(f);
+    put_field(f, r->implementation, 0);
+    put_field(f, r->variant, 0);
+    put_field(f, r->dataset, 0);
+    fprintf(f, "%zu,%d,%d,%lld,%d,", r->n, r->blocks, r->threads_per_block,
+            (long long)r->blocks * r->threads_per_block, r->reps);
+    put_ms(f, r->h2d_ms, 0);
+    put_ms(f, r->v_ms, 0);
+    put_ms(f, r->merge_ms, 0);
+    put_ms(f, r->d2h_ms, 0);
+    put_ms(f, r->kernel_ms, 0);
+    put_ms(f, r->kernel_min_ms, 0);
+    put_ms(f, r->kernel_max_ms, 0);
+    put_ms(f, r->total_ms, 0);
+    put_ms(f, r->total_min_ms, 0);
+    put_ms(f, r->total_max_ms, 0);
+    put_ms(f, r->gbps, 0);
+    put_field(f, r->check_ok ? "ok" : "FAIL", 0);
+    put_field(f, r->gpu, 0);
+    put_field(f, r->cuda, 0);
+    put_field(f, cpu, 0);
     put_field(f, COMPILER, 1);
     fclose(f);
 }

@@ -1,6 +1,7 @@
 """Plots from the result CSVs in results/ into docs/img/.
 
     .venv/bin/python bench/plot.py omp-scaling [--dir results/omp_scaling] [--out docs/img]
+    .venv/bin/python bench/plot.py gpu-merge [--dir results/gpu_merge] [--out docs/img]
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
   omp_merge_speedup.png  CREW MERGE speedup over SEQUENTIAL MERGE vs threads
@@ -9,6 +10,13 @@ Ceilings come from the copy probe at the closest working-set size
 ("bandwidth-sizes" and "close-active").
   omp_merge_sizes.png    CREW MERGE GB/s vs threads for each input size ("close-active":
                          close placement, OMP_WAIT_POLICY=active)
+
+gpu-merge (ROADMAP M5, data from bench/sweep_gpu_merge.sh, CPU baselines from
+results/omp_scaling):
+  gpu_merge_time.png       GPU time vs p (kernels, kernel 1 alone, with transfers),
+                           next to SEQUENTIAL MERGE and the best OpenMP CREW MERGE
+  gpu_merge_gbps.png       GPU CREW MERGE GB/s vs p, by input size, vs the copy ceiling
+  gpu_merge_breakdown.png  where the time goes: CPU vs GPU, kernels vs transfers
 """
 import argparse
 import glob
@@ -226,19 +234,187 @@ def plot_sizes(df, out):
     plt.close(fig)
 
 
+# --- gpu-merge -------------------------------------------------------------
+
+GPU_SERIES = {  # what -> (label, color, marker), fixed order of the palette
+    "kernel_ms": ("kernels (V + merge)", "#257de0", "o"),
+    "total_ms": ("with transfers (h2d + kernels + d2h)", "#f47230", "s"),
+    "v_ms": ("kernel 1 alone (pivots + V)", "#00b894", "^"),
+}
+PHASES = [  # breakdown segments: column, label, color
+    ("h2d_ms", "copy A, B to GPU", "#f2a600"),
+    ("v_ms", "kernel 1: pivots + V", "#00b894"),
+    ("merge_ms", "kernel 2: Q(i) + merge", "#257de0"),
+    ("d2h_ms", "copy C back", "#ee7fac"),
+]
+CPU_BAR = "#8c8c8c"
+
+
+def p_label(p):
+    p = int(p)
+    return f"{p >> 20}M" if p >= 2**20 else f"{p >> 10}K" if p >= 2**10 else str(p)
+
+
+def p_axis(ax, lo=2**5, hi=2**24):
+    ticks = [2**e for e in range(int(math.log2(lo)), int(math.log2(hi)) + 1, 3)]
+    ax.set_xscale("log", base=2)
+    ax.set_xticks(ticks, [p_label(t) for t in ticks])
+    ax.set_xlim(lo / 1.4, hi * 1.4)
+
+
+def gpu_series(gpu, source, n=None):
+    """The p series (256 threads per block, or one block below p = 256) for the
+    largest n of source, or for n."""
+    rows = gpu[(gpu["variant"] == "crew-merge") & (gpu["source"] == source)]
+    n = rows["n"].max() if n is None else n
+    rows = rows[(rows["n"] == n)
+                & ((rows["threads_per_block"] == 256) | ((rows["blocks"] == 1) & (rows["p"] < 256)))]
+    return rows.sort_values("p"), n
+
+
+def best_cpu(omp, source, n):
+    """(best SEQUENTIAL MERGE row, best OpenMP CREW MERGE row) for n keys of
+    source, over both per-key variants and every thread placement and count."""
+    rows = omp[(omp["source"] == source) & (omp["n"] == n)]
+    seq = rows[(rows["implementation"] == "seq") & rows["variant"].str.startswith("merge-")]
+    par = rows[rows["implementation"] == "omp"]
+    if seq.empty or par.empty:
+        raise SystemExit(f"no CPU baseline for {source} n={n} in results/omp_scaling")
+    return seq.loc[seq["median_ms"].idxmin()], par.loc[par["median_ms"].idxmin()]
+
+
+def gpu_copy_ceiling(gpu, n):
+    """The GPU copy probe on the array size closest to a merge of n keys
+    (copying n keys moves the bytes merging them does). Returns (GB/s, probe n)."""
+    bw = gpu[gpu["variant"] == "bw-copy"]
+    best = min(bw["n"].unique(), key=lambda m: abs(math.log(m / n)))
+    return bw[bw["n"] == best]["gbps"].max(), best
+
+
+def ref_line(ax, y, text, x):
+    ax.axhline(y, color=CEILING, lw=1.2, ls="--", zorder=0)
+    ax.annotate(text, (x, y), xytext=(0, 4), textcoords="offset points", fontsize=8,
+                color=TEXT2)
+
+
+def plot_gpu_time(gpu, omp, out):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.8))
+    for ax, (source, title) in zip(axes, (("spotify", "Spotify A + B"), ("random", "Random keys"))):
+        rows, n = gpu_series(gpu, source)
+        for col, (label, color, marker) in GPU_SERIES.items():
+            r = rows[rows[col] > 0] if col == "v_ms" else rows
+            ax.plot(r["p"], r[col], color=color, marker=marker, ms=4, label=label)
+        seq, par = best_cpu(omp, source, n)
+        ref_line(ax, seq["median_ms"], f"SEQUENTIAL MERGE, 1 P-core ({seq['median_ms']:.1f} ms)",
+                 2**5)
+        ref_line(ax, par["median_ms"],
+                 f"OpenMP CREW MERGE, best ({par['threads']} threads, {par['median_ms']:.2f} ms)",
+                 2**5)
+        best = rows.loc[rows["kernel_ms"].idxmin()]
+        last = best["p"] == rows["p"].max()     # at the right edge: label above, to the left
+        ax.annotate(f"{best['kernel_ms']:.2f} ms\n({int(best['blocks'])}x{int(best['threads_per_block'])})",
+                    (best["p"], best["kernel_ms"]), xytext=(0, 10 if last else -14),
+                    textcoords="offset points", ha="right" if last else "center",
+                    va="bottom" if last else "top", fontsize=8, color=TEXT)
+        p_axis(ax)
+        ax.set_yscale("log")
+        ax.set_title(f"{title}, n = {size_label(n)}", loc="left")
+        ax.set_xlabel("p = CUDA threads (PRAM processors), 256 per block")
+    axes[0].set_ylabel("median time (ms, log scale)")
+    axes[1].legend(loc="upper right", fontsize=8)
+    fig.suptitle("CREW MERGE on the RTX 5070 Laptop: fast kernels, slow PCIe",
+                 x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_merge_time.png"))
+    plt.close(fig)
+
+
+def plot_gpu_gbps(gpu, out):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.8), sharey=True)
+    ramp = ["#9dc8f7", "#519ced", "#2370cd", "#1757ac", "#0e3d7e"]   # blue, light -> dark
+    for ax, (source, title) in zip(axes, (("spotify", "Spotify A + B"), ("random", "Random keys"))):
+        rows = gpu[(gpu["variant"] == "crew-merge") & (gpu["source"] == source)]
+        sizes = sorted(rows["n"].unique())
+        for n, color in zip(sizes, ramp[-len(sizes):]):
+            r, _ = gpu_series(gpu, source, n)
+            ax.plot(r["p"], r["gbps"], color=color, marker="o", ms=3, label=f"n = {size_label(n)}")
+        ceil, probe_n = gpu_copy_ceiling(gpu, max(sizes))
+        ref_line(ax, ceil, f"copy probe, {probe_n * 8 / 2**20:.0f} MiB arrays ({ceil:.0f} GB/s)",
+                 2**5)
+        handles, labels = ax.get_legend_handles_labels()
+        ax.legend(handles[::-1], labels[::-1], loc="upper left", fontsize=8,
+                  bbox_to_anchor=(0, 0.92))
+        p_axis(ax)
+        ax.set_title(f"{title}, by input size n", loc="left")
+        ax.set_xlabel("p = CUDA threads, 256 per block")
+    axes[0].set_ylabel("GPU CREW MERGE GB/s (16 bytes per key / kernel time)")
+    axes[0].set_ylim(bottom=0)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_merge_gbps.png"))
+    plt.close(fig)
+
+
+def plot_gpu_breakdown(gpu, omp, out):
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6.2))
+    for ax, (source, title) in zip(axes, (("spotify", "Spotify A + B"), ("random", "Random keys"))):
+        rows, n = gpu_series(gpu, source)
+        rows = gpu[(gpu["variant"] == "crew-merge") & (gpu["source"] == source) & (gpu["n"] == n)]
+        best = rows.loc[rows["total_ms"].idxmin()]
+        seq, par = best_cpu(omp, source, n)
+        launch = f"{int(best['blocks'])}x{int(best['threads_per_block'])}"
+        bars = [
+            ("SEQUENTIAL MERGE, 1 P-core", [(seq["median_ms"], CPU_BAR)], seq["median_ms"]),
+            (f"OpenMP CREW MERGE, {par['threads']} threads", [(par["median_ms"], CPU_BAR)],
+             par["median_ms"]),
+            (f"GPU CREW MERGE {launch}, kernels",
+             [(best[c], col) for c, _, col in PHASES if c in ("v_ms", "merge_ms")],
+             best["kernel_ms"]),
+            (f"GPU CREW MERGE {launch}, with copies", [(best[c], col) for c, _, col in PHASES],
+             best["total_ms"]),
+        ]
+        for y, (label, segs, total) in enumerate(bars[::-1]):
+            left = 0
+            for w, color in segs:
+                ax.barh(y, w, left=left, color=color, height=0.6, edgecolor="white", linewidth=2)
+                left += w
+            ax.annotate(f"{total:.2f} ms", (left, y), xytext=(4, 0), textcoords="offset points",
+                        va="center", fontsize=8, color=TEXT)
+        ax.set_yticks(range(len(bars)), [b[0] for b in bars[::-1]])
+        ax.set_title(f"{title}, n = {size_label(n)} (medians)", loc="left")
+        ax.grid(axis="y", visible=False)
+        ax.set_xlim(0, max(b[2] for b in bars) * 1.15)
+    axes[1].set_xlabel("ms")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in PHASES]
+    fig.legend(handles, [lbl for _, lbl, _ in PHASES], loc="lower center", fontsize=8, ncol=4)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.savefig(os.path.join(out, "gpu_merge_breakdown.png"))
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling"])
-    ap.add_argument("--dir", default=os.path.join(ROOT, "results", "omp_scaling"))
+    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge"])
+    ap.add_argument("--dir", help="CSV folder (default results/omp_scaling or results/gpu_merge)")
+    ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
+                    help="CPU baselines for gpu-merge")
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "img"))
     args = ap.parse_args()
     style()
     os.makedirs(args.out, exist_ok=True)
-    df = load(args.dir)
-    plot_speedup(df, args.out)
-    plot_gbps(df, args.out)
-    plot_sizes(df, args.out)
-    for name in ("omp_merge_speedup", "omp_merge_gbps", "omp_merge_sizes"):
+    if args.plot == "omp-scaling":
+        df = load(args.dir or args.omp_dir)
+        plot_speedup(df, args.out)
+        plot_gbps(df, args.out)
+        plot_sizes(df, args.out)
+        names = ("omp_merge_speedup", "omp_merge_gbps", "omp_merge_sizes")
+    else:
+        gpu = load(args.dir or os.path.join(ROOT, "results", "gpu_merge"))
+        omp = load(args.omp_dir)
+        plot_gpu_time(gpu, omp, args.out)
+        plot_gpu_gbps(gpu, args.out)
+        plot_gpu_breakdown(gpu, omp, args.out)
+        names = ("gpu_merge_time", "gpu_merge_gbps", "gpu_merge_breakdown")
+    for name in names:
         print(os.path.join(args.out, name + ".png"))
 
 

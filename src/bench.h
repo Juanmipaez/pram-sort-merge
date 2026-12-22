@@ -29,4 +29,26 @@ typedef struct {
  * OMP_WAIT_POLICY and compiler. Exits if the file has a different header. */
 void bench_append_csv(const char *path, const BenchResult *r);
 
+/* One GPU run: a CUDA merge or sort, or a bandwidth probe. Medians of each
+ * phase over the timed runs (so the phases need not add up to total_ms);
+ * a time < 0 is written as an empty field (e.g. no transfers in a probe). */
+typedef struct {
+    const char *implementation; /* "cuda" */
+    const char *variant;        /* "crew-merge", "bw-copy", ... */
+    const char *dataset;
+    size_t n;
+    int blocks, threads_per_block;
+    int reps;
+    double h2d_ms, v_ms, merge_ms, d2h_ms;
+    double kernel_ms, kernel_min_ms, kernel_max_ms;     /* all kernels of one run */
+    double total_ms, total_min_ms, total_max_ms;        /* first copy to last copy */
+    double gbps;                /* merges: (bytes read + written) / kernel_ms */
+    int check_ok;
+    const char *gpu, *cuda;     /* from gpu_describe */
+} GpuBenchResult;
+
+/* Appends r as one CSV row to path (header first if the file is new), with
+ * the date, CPU model and compiler. Exits if the file has a different header. */
+void bench_append_gpu_csv(const char *path, const GpuBenchResult *r);
+
 #endif
