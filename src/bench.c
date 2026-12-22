@@ -10,7 +10,7 @@
 #include <time.h>
 
 #define HEADER "date,implementation,variant,dataset,n,threads,reps,median_ms,min_ms,max_ms," \
-               "gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,compiler"
+               "gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,omp_wait_policy,compiler"
 
 #if defined(__clang__)
 #define COMPILER "clang " __clang_version__
@@ -85,18 +85,34 @@ static int read_cpulist(const char *path, cpu_set_t *set)
     return ok;
 }
 
-/* The process's CPU affinity as a CPU list, and "P", "E" or "P+E" (hybrid
- * Intel CPUs list their core types in sysfs; "?" elsewhere). */
-static void affinity(char *buf, size_t len, const char **core_type)
+/* The CPUs a team of `threads` OpenMP threads may run on, as a CPU list, and
+ * "P", "E" or "P+E" (hybrid Intel CPUs list their core types in sysfs; "?"
+ * elsewhere). It is the union of each thread's own affinity mask: with
+ * OMP_PROC_BIND each thread is bound to its place, otherwise every thread has
+ * the process's mask (e.g. from taskset). The master thread's mask alone is
+ * not enough: once bound, it is just the first place. */
+static void affinity(int threads, char *buf, size_t len, const char **core_type)
 {
     cpu_set_t mask, p_cores, e_cores;
     size_t used = 0;
-    int any_p = 0, any_e = 0;
+    int any_p = 0, any_e = 0, failed = 0;
     int known = read_cpulist("/sys/devices/cpu_core/cpus", &p_cores)
               & read_cpulist("/sys/devices/cpu_atom/cpus", &e_cores);
 
     buf[0] = '\0';
-    if (sched_getaffinity(0, sizeof mask, &mask) != 0) {
+    CPU_ZERO(&mask);
+#pragma omp parallel num_threads(threads > 0 ? threads : 1)
+    {
+        cpu_set_t mine;
+        int bad = sched_getaffinity(0, sizeof mine, &mine) != 0;   /* this thread's */
+#pragma omp critical
+        {
+            failed |= bad;
+            if (!bad)
+                CPU_OR(&mask, &mask, &mine);
+        }
+    }
+    if (failed) {
         snprintf(buf, len, "?");
         *core_type = "?";
         return;
@@ -157,11 +173,12 @@ void bench_append_csv(const char *path, const BenchResult *r)
         fprintf(f, "%s\n", HEADER);
 
     char date[64], cpu[256], aff[256], num[64];
-    const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND");
+    const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND"),
+               *wait = getenv("OMP_WAIT_POLICY");
     time_t now = time(NULL);
     strftime(date, sizeof date, "%Y-%m-%dT%H:%M:%S%z", localtime(&now));
     cpu_model(cpu, sizeof cpu);
-    affinity(aff, sizeof aff, &core_type);
+    affinity(r->threads, aff, sizeof aff, &core_type);
 
     put_field(f, date, 0);
     put_field(f, r->implementation, 0);
@@ -180,6 +197,7 @@ void bench_append_csv(const char *path, const BenchResult *r)
     put_field(f, core_type, 0);
     put_field(f, places ? places : "", 0);
     put_field(f, bind ? bind : "", 0);
+    put_field(f, wait ? wait : "", 0);
     put_field(f, COMPILER, 1);
     fclose(f);
 }

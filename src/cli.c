@@ -31,6 +31,38 @@ size_t cli_parse_count(const char *s)
     exit(2);
 }
 
+int cli_parse_list(const char *s, int *out, int max)
+{
+    int n = 0;
+    const char *p = s;
+    while (*p) {
+        char *end;
+        long lo = strtol(p, &end, 10), hi = lo;
+        if (end == p || lo < 1)
+            break;
+        if (*end == '-') {
+            const char *q = end + 1;
+            hi = strtol(q, &end, 10);
+            if (end == q || hi < lo)
+                break;
+        }
+        for (long v = lo; v <= hi; v++) {
+            if (n == max) {
+                fprintf(stderr, "list too long: %s\n", s);
+                exit(2);
+            }
+            out[n++] = (int)v;
+        }
+        if (*end == '\0')
+            return n;
+        if (*end != ',')
+            break;
+        p = end + 1;
+    }
+    fprintf(stderr, "not a list of positive integers (like 1-8,16): %s\n", s);
+    exit(2);
+}
+
 uint64_t *cli_load(const char *path, size_t want, size_t *n)
 {
     uint64_t *a = io_read_u64(path, n);

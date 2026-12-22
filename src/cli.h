@@ -14,6 +14,10 @@ void *cli_xmalloc(size_t size);
  * with a message if s is not one. */
 size_t cli_parse_count(const char *s);
 
+/* A list of positive integers with ranges, like "1-24,32,48", into out[0..max).
+ * Returns how many. Exits with a message if s is not one or is too long. */
+int cli_parse_list(const char *s, int *out, int max);
+
 /* Loads a .u64 file and keeps its first `want` keys (all if want is SIZE_MAX).
  * Exits if the file has fewer. */
 uint64_t *cli_load(const char *path, size_t want, size_t *n);

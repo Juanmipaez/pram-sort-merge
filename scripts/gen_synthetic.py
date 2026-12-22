@@ -2,6 +2,11 @@
 
     python scripts/gen_synthetic.py random 1000000
     python scripts/gen_synthetic.py few-unique 200_000_000 --seed 7
+
+The original indices (the low 32 bits of each key) are start, start+1, ...
+For the two inputs of a merge, give B a --start past A's last index (and a
+different --seed): then no key of B can equal a key of A, as CREW MERGE
+requires.
 """
 import argparse
 import os
@@ -32,17 +37,18 @@ def main():
     ap.add_argument("pattern", choices=PATTERNS)
     ap.add_argument("n", type=int)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--start", type=int, default=0, help="first original index (default 0)")
     ap.add_argument("-o", "--out", help="output file (default: data/synthetic/...)")
     args = ap.parse_args()
-    if not 0 <= args.n <= keys.MAX_INDEX + 1:
-        ap.error("n out of range")
+    if args.n < 0 or args.start < 0 or args.start + args.n > keys.MAX_INDEX + 1:
+        ap.error("n or start out of range")
 
     out = args.out
     if out is None:
         folder = os.path.join(ROOT, "data", "synthetic")
         os.makedirs(folder, exist_ok=True)
         out = os.path.join(folder, f"{args.pattern}_{args.n}.u64")
-    keys.write_u64(out, keys.pack(values(args.pattern, args.n, args.seed)))
+    keys.write_u64(out, keys.pack(values(args.pattern, args.n, args.seed), args.start))
     print(out)
 
 

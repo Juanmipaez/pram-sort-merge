@@ -24,9 +24,9 @@ typedef struct {
 } BenchResult;
 
 /* Appends r as one CSV row to path (writing the header first if the file is
- * new), with the date, CPU model, CPU affinity (and whether it is P- or
- * E-cores), OMP_PLACES, OMP_PROC_BIND and compiler. Exits if the file has a
- * different header. */
+ * new), with the date, CPU model, the CPUs a team of r->threads OpenMP threads
+ * may run on (and whether they are P- or E-cores), OMP_PLACES, OMP_PROC_BIND,
+ * OMP_WAIT_POLICY and compiler. Exits if the file has a different header. */
 void bench_append_csv(const char *path, const BenchResult *r);
 
 #endif

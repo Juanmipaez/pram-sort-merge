@@ -14,7 +14,7 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu))
 
 .PHONY: all test clean
 
-PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp
+PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp $(BUILD)/bandwidth
 TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge
 # Code under test.
 TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o crew_merge_omp.o)
@@ -30,6 +30,14 @@ $(BUILD)/seq: $(addprefix $(BUILD)/,seq_main.o bench.o check.o cli.o io.o seq_me
 $(BUILD)/omp: $(addprefix $(BUILD)/,omp_main.o bench.o check.o cli.o crew_merge_omp.o io.o \
                                     seq_merge.o seq_sort.o)
 	$(CC) $(CFLAGS) $^ -o $@ -lm
+
+$(BUILD)/bandwidth: $(addprefix $(BUILD)/,bandwidth.o bench.o cli.o io.o)
+	$(CC) $(CFLAGS) $^ -o $@ -lm
+
+# Keep the probe's write/copy loops as loops (see bench/bandwidth.c).
+$(BUILD)/bandwidth.o: bench/bandwidth.c
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Isrc -fno-tree-loop-distribute-patterns -c $< -o $@
 
 $(BUILD)/test_%: tests/test_%.c $(TEST_OBJS)
 	@mkdir -p $(@D)
@@ -49,4 +57,4 @@ test: all $(TESTS)
 clean:
 	rm -rf $(BUILD)
 
--include $(C_OBJS:.o=.d) $(CUDA_OBJS:.o=.d) $(TESTS:=.d)
+-include $(C_OBJS:.o=.d) $(CUDA_OBJS:.o=.d) $(TESTS:=.d) $(BUILD)/bandwidth.d
