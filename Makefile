@@ -14,17 +14,21 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu))
 
 .PHONY: all test clean
 
-PROGS := $(BUILD)/show $(BUILD)/seq
-TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge
+PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp
+TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge
 # Code under test.
-TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o)
+TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o crew_merge_omp.o)
 
 all: $(C_OBJS) $(CUDA_OBJS) $(PROGS)
 
 $(BUILD)/show: $(BUILD)/show.o $(BUILD)/io.o
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
-$(BUILD)/seq: $(addprefix $(BUILD)/,seq_main.o bench.o check.o io.o seq_merge.o seq_sort.o)
+$(BUILD)/seq: $(addprefix $(BUILD)/,seq_main.o bench.o check.o cli.o io.o seq_merge.o seq_sort.o)
+	$(CC) $(CFLAGS) $^ -o $@ -lm
+
+$(BUILD)/omp: $(addprefix $(BUILD)/,omp_main.o bench.o check.o cli.o crew_merge_omp.o io.o \
+                                    seq_merge.o seq_sort.o)
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
 $(BUILD)/test_%: tests/test_%.c $(TEST_OBJS)

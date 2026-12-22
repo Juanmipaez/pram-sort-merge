@@ -21,4 +21,9 @@ void seq_merge_branchy(const uint64_t *restrict a, size_t r,
                        const uint64_t *restrict b, size_t s,
                        uint64_t *restrict c);
 
+/* Either of the two, e.g. for the per-processor merges of CREW MERGE. */
+typedef void SeqMergeFn(const uint64_t *restrict a, size_t r,
+                        const uint64_t *restrict b, size_t s,
+                        uint64_t *restrict c);
+
 #endif

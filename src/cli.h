@@ -1,0 +1,25 @@
+/* Helpers shared by the command-line programs (build/seq, build/omp). */
+#ifndef CLI_H
+#define CLI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "bench.h"
+
+/* malloc that exits on failure (and accepts size 0). */
+void *cli_xmalloc(size_t size);
+
+/* A non-negative count with an optional k (×1000) or M (×10⁶) suffix. Exits
+ * with a message if s is not one. */
+size_t cli_parse_count(const char *s);
+
+/* Loads a .u64 file and keeps its first `want` keys (all if want is SIZE_MAX).
+ * Exits if the file has fewer. */
+uint64_t *cli_load(const char *path, size_t want, size_t *n);
+
+/* Fills r's median/min/max from ms[0..r->reps), prints the result and, if csv
+ * is not NULL, appends it as a row. */
+void cli_report(BenchResult *r, const double *ms, const char *csv);
+
+#endif

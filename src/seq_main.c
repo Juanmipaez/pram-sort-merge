@@ -26,7 +26,7 @@
 
 #include "bench.h"
 #include "check.h"
-#include "io.h"
+#include "cli.h"
 #include "seq_merge.h"
 #include "seq_sort.h"
 
@@ -48,31 +48,6 @@ static void usage(void)
     exit(2);
 }
 
-static void *xmalloc(size_t size)
-{
-    void *p = malloc(size ? size : 1);
-    if (!p) {
-        perror("malloc");
-        exit(EXIT_FAILURE);
-    }
-    return p;
-}
-
-static size_t parse_count(const char *s)
-{
-    char *end;
-    unsigned long long v = strtoull(s, &end, 10);
-    if (end == s || *s == '-')
-        usage();
-    if (*end == 'k' || *end == 'K')
-        v *= 1000, end++;
-    else if (*end == 'M')
-        v *= 1000000, end++;
-    if (*end)
-        usage();
-    return (size_t)v;
-}
-
 static int parse_options(int argc, char **argv, Options *o)
 {
     *o = (Options){ .n = SIZE_MAX, .reps = 5, .csv = "results/cpu.csv" };
@@ -83,9 +58,9 @@ static int parse_options(int argc, char **argv, Options *o)
         else if (i + 1 >= argc)
             usage();
         else if (strcmp(argv[i], "--n") == 0)
-            o->n = parse_count(argv[++i]);
+            o->n = cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--reps") == 0)
-            o->reps = (int)parse_count(argv[++i]);
+            o->reps = (int)cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--csv") == 0)
             o->csv = argv[++i];
         else
@@ -94,34 +69,6 @@ static int parse_options(int argc, char **argv, Options *o)
     if (i != argc || o->reps < 1 || o->reps > MAX_REPS)
         usage();
     return 0;
-}
-
-/* Loads path and keeps its first `want` keys (all if want is SIZE_MAX). */
-static uint64_t *load(const char *path, size_t want, size_t *n)
-{
-    uint64_t *a = io_read_u64(path, n);
-    if (want != SIZE_MAX) {
-        if (want > *n) {
-            fprintf(stderr, "%s: asked for %zu keys, it has %zu\n", path, want, *n);
-            exit(EXIT_FAILURE);
-        }
-        *n = want;
-    }
-    return a;
-}
-
-static void report(BenchResult *r, const double *ms, const Options *o)
-{
-    bench_stats(ms, r->reps, &r->median_ms, &r->min_ms, &r->max_ms);
-    printf("%s %s  %s  n=%zu\n  times (ms):", r->implementation, r->variant, r->dataset, r->n);
-    for (int i = 0; i < r->reps; i++)
-        printf(" %.3f", ms[i]);
-    printf("\n  median %.3f ms (min %.3f, max %.3f)", r->median_ms, r->min_ms, r->max_ms);
-    if (r->gbps >= 0)
-        printf("  %.2f GB/s", r->gbps);
-    printf("  check: %s\n", r->check_ok ? "ok" : "FAILED");
-    if (o->csv)
-        bench_append_csv(o->csv, r);
 }
 
 static int run_sort(const char *variant, const char *path, const Options *o)
@@ -137,9 +84,9 @@ static int run_sort(const char *variant, const char *path, const Options *o)
         usage();
 
     size_t n;
-    uint64_t *in = load(path, o->n, &n);
-    uint64_t *a = xmalloc(n * sizeof *a);
-    uint64_t *tmp = which == MERGESORT ? xmalloc(n * sizeof *tmp) : NULL;
+    uint64_t *in = cli_load(path, o->n, &n);
+    uint64_t *a = cli_xmalloc(n * sizeof *a);
+    uint64_t *tmp = which == MERGESORT ? cli_xmalloc(n * sizeof *tmp) : NULL;
     uint64_t want = check_hash(in, n);
     double ms[MAX_REPS];
     int ok = 1;
@@ -164,7 +111,7 @@ static int run_sort(const char *variant, const char *path, const Options *o)
 
     BenchResult r = { .implementation = "seq", .variant = variant, .dataset = path,
                       .n = n, .threads = 1, .reps = o->reps, .gbps = -1, .check_ok = ok };
-    report(&r, ms, o);
+    cli_report(&r, ms, o->csv);
     free(in);
     free(a);
     free(tmp);
@@ -184,11 +131,11 @@ static int run_merge(const char *variant, const char *path_a, const char *path_b
         usage();
 
     size_t r, s;
-    uint64_t *a = load(path_a, o->n == SIZE_MAX ? SIZE_MAX : o->n - o->n / 2, &r);
-    uint64_t *b = load(path_b, o->n == SIZE_MAX ? SIZE_MAX : o->n / 2, &s);
+    uint64_t *a = cli_load(path_a, o->n == SIZE_MAX ? SIZE_MAX : o->n - o->n / 2, &r);
+    uint64_t *b = cli_load(path_b, o->n == SIZE_MAX ? SIZE_MAX : o->n / 2, &s);
     seq_quicksort(a, r);
     seq_quicksort(b, s);
-    uint64_t *c = xmalloc((r + s) * sizeof *c);
+    uint64_t *c = cli_xmalloc((r + s) * sizeof *c);
     uint64_t want = check_hash(a, r) + check_hash(b, s);
     double ms[MAX_REPS];
     int ok = 1;
@@ -214,7 +161,7 @@ static int run_merge(const char *variant, const char *path_a, const char *path_b
     /* Every key is read once and written once. */
     res.gbps = res.median_ms > 0 ? 2.0 * (double)(r + s) * sizeof *c / (res.median_ms * 1e-3) / 1e9
                                  : -1;
-    report(&res, ms, o);
+    cli_report(&res, ms, o->csv);
     free(a);
     free(b);
     free(c);
