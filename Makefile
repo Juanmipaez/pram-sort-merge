@@ -14,17 +14,22 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu))
 
 .PHONY: all test clean
 
-PROGS := $(BUILD)/show
-TESTS := $(BUILD)/test_keys
+PROGS := $(BUILD)/show $(BUILD)/seq
+TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge
+# Code under test.
+TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o)
 
 all: $(C_OBJS) $(CUDA_OBJS) $(PROGS)
 
 $(BUILD)/show: $(BUILD)/show.o $(BUILD)/io.o
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
-$(BUILD)/test_%: tests/test_%.c
+$(BUILD)/seq: $(addprefix $(BUILD)/,seq_main.o bench.o check.o io.o seq_merge.o seq_sort.o)
+	$(CC) $(CFLAGS) $^ -o $@ -lm
+
+$(BUILD)/test_%: tests/test_%.c $(TEST_OBJS)
 	@mkdir -p $(@D)
-	$(CC) $(CFLAGS) -Isrc $< -o $@ -lm
+	$(CC) $(CFLAGS) -Isrc $< $(TEST_OBJS) -o $@ -lm
 
 $(BUILD)/%.o: src/%.c
 	@mkdir -p $(@D)
