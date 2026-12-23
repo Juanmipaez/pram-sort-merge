@@ -2,10 +2,7 @@
  * it must equal seq_quicksort's position by position (which also makes it
  * sorted and a permutation of the input).
  *
- * For small inputs the trace is checked too: every chunk is sorted, the
- * groups of every round are the ones the spec gives, each merge's output is
- * SEQUENTIAL MERGE of its two sequences, and its pivots, V and Q(i) equal
- * those of crew_merge_omp on the same sequences with the same p.
+ * For small inputs the trace is checked too (check_sort_trace.h).
  *
  * Skipped, without failing, if there is no CUDA device. crew_merge_omp runs
  * on a single thread, as in test_crew_merge_cuda.c. */
@@ -13,7 +10,7 @@
 #include <string.h>
 
 #include "check.h"
-#include "compare_traces.h"
+#include "check_sort_trace.h"
 #include "crew_merge_omp.h"
 #include "crew_sort_cuda.h"
 #include "gen.h"
@@ -37,72 +34,6 @@ static const Launch SEVERAL[] = { { 2, 3 }, { 3, 11 }, { 2, 32 }, { 5, 7 }, { 4,
                                   { 32, 128 } };
 /* No small p here: one GPU thread sorting 100 k keys takes a long time. */
 static const Launch BIG[] = { { 3, 11 }, { 8, 32 }, { 32, 128 }, { 100, 100 }, { 256, 256 } };
-
-static size_t min_size(size_t x, size_t y)
-{
-    return x < y ? x : y;
-}
-
-/* Checks a trace of sorting in[0..n) with p processors, launched as what. */
-static void check_trace(const CrewSortTrace *t, const uint64_t *in, size_t n, int p,
-                        int threads, const uint64_t *want, const char *what)
-{
-    CHECK(t->n == n && t->p == p && t->block_dim == threads
-              && t->m == (n + (size_t)p - 1) / (size_t)p && t->rounds == crew_sort_rounds(p),
-          "%s: header", what);
-    if (t->n != n || t->p != p || t->m != (n + (size_t)p - 1) / (size_t)p)
-        return;
-    const size_t m = t->m;
-    CHECK(check_first_diff(t->input, in, n) == n, "%s: input", what);
-
-    /* Step 1: every chunk is its own keys, sorted. */
-    uint64_t *chunk = xmalloc(n * sizeof *chunk);
-    memcpy(chunk, in, n * sizeof *chunk);
-    for (int proc = 0; proc < p; proc++) {
-        size_t lo = min_size((size_t)proc * m, n), hi = min_size(lo + m, n);
-        seq_quicksort(chunk + lo, hi - lo);
-    }
-    CHECK(check_first_diff(t->local, chunk, n) == n, "%s: local sort", what);
-    free(chunk);
-
-    uint64_t *c = xmalloc(n * sizeof *c);
-    for (int u = 0; u < t->rounds; u++) {
-        const CrewSortRound *rd = &t->round[u];
-        const uint64_t *src = u ? t->round[u - 1].out : t->local;
-        const int w = 1 << u;
-        CHECK(rd->w == w && rd->n_groups == (p + 2 * w - 1) / (2 * w), "%s: round %d", what,
-              u + 1);
-        if (rd->w != w || rd->n_groups != (p + 2 * w - 1) / (2 * w))
-            continue;
-        for (int k = 0; k < rd->n_groups; k++) {
-            const CrewSortGroup *g = &rd->group[k];
-            char gwhat[256];
-            snprintf(gwhat, sizeof gwhat, "%s: round %d group %d", what, u + 1, k);
-            int first = k * 2 * w, mid = first + w < p ? first + w : p,
-                end = first + 2 * w < p ? first + 2 * w : p;
-            CHECK(g->first == first && g->mid == mid && g->end == end
-                      && g->leftover == (mid == p) && g->lo == min_size((size_t)first * m, n)
-                      && g->split == min_size((size_t)mid * m, n)
-                      && g->hi == min_size((size_t)end * m, n),
-                  "%s: bounds", gwhat);
-            size_t r = g->split - g->lo, s = g->hi - g->split;
-            seq_merge(src + g->lo, r, src + g->split, s, c);
-            CHECK(check_first_diff(rd->out + g->lo, c, r + s) == r + s, "%s: output", gwhat);
-            if (g->leftover)
-                continue;
-            CrewTrace want_t;
-            crew_merge_omp(src + g->lo, r, src + g->split, s, c, end - first, seq_merge,
-                           &want_t);
-            compare_traces(&g->merge, &want_t, gwhat);
-            for (int i = 1; i <= g->merge.p; i++)
-                CHECK(g->merge.thread[i] == first + i - 1, "%s: thread of %d", gwhat, i);
-            crew_trace_free(&want_t);
-        }
-    }
-    const uint64_t *sorted = t->rounds ? t->round[t->rounds - 1].out : t->local;
-    CHECK(check_first_diff(sorted, want, n) == n, "%s: last round", what);
-    free(c);
-}
 
 static void try_sort(size_t n, Pattern pattern, uint64_t *seed)
 {
@@ -131,7 +62,7 @@ static void try_sort(size_t n, Pattern pattern, uint64_t *seed)
             memset(out, 0, n * sizeof *out);
             crew_sort_cuda_sort(g, in, out, L.blocks, L.threads, NULL, &t);
             CHECK(check_first_diff(out, want, n) == n, "%s: traced run", what);
-            check_trace(&t, in, n, L.blocks * L.threads, L.threads, want, what);
+            check_sort_trace(&t, in, n, L.blocks * L.threads, L.threads, want, what);
             crew_sort_trace_free(&t);
         }
     }

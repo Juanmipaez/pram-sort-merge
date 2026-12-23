@@ -29,6 +29,29 @@ typedef struct {
  * OMP_WAIT_POLICY and compiler. Exits if the file has a different header. */
 void bench_append_csv(const char *path, const BenchResult *r);
 
+/* One CPU CREW SORT (crew_sort_omp). Medians of each phase over the timed
+ * runs (so the phases need not add up to median_ms). */
+typedef struct {
+    const char *implementation; /* "omp" */
+    const char *variant;        /* "crew-sort-branchless", ... */
+    const char *dataset;
+    size_t n;
+    int threads;                /* p */
+    size_t chunk;               /* keys per processor, ceil(n/p) */
+    int rounds;                 /* merge rounds, ceil(log2 p) */
+    int reps;
+    double median_ms, min_ms, max_ms;   /* the whole sort */
+    double local_ms;            /* each processor's QUICKSORT (+ waking the team) */
+    double v_ms, merge_ms;      /* all rounds' pivot steps and merge steps */
+    const double *round_ms;     /* [rounds]: both steps of each round */
+    int check_ok;
+} OmpSortResult;
+
+/* Appends r as one CSV row to path, with the same machine and OpenMP columns
+ * as bench_append_csv. The round_ms column holds the rounds' times separated
+ * by ';'. Exits if the file has a different header. */
+void bench_append_omp_sort_csv(const char *path, const OmpSortResult *r);
+
 /* One GPU run: a CUDA merge or sort, or a bandwidth probe. Medians of each
  * phase over the timed runs (so the phases need not add up to total_ms);
  * a time < 0 is written as an empty field (e.g. no transfers in a probe). */

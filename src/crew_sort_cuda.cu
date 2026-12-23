@@ -137,52 +137,13 @@ __device__ static void quicksort_dev(uint64_t *a, size_t n)
 
 /* ---- The kernels ---- */
 
-/* Start of processor t's chunk, clamped to n. Processors [t0, t1) own keys
- * [chunk_start(t0), chunk_start(t1)). */
-__host__ __device__ static inline size_t chunk_start(int t, size_t m, size_t n)
-{
-    size_t x = (size_t)t * m;
-    return x < n ? x : n;
-}
-
 __global__ static void local_sort_kernel(uint64_t *x, size_t n, size_t m, int p)
 {
     int t = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (t >= p)
         return;
-    size_t lo = chunk_start(t, m, n), hi = chunk_start(t + 1, m, n);
+    size_t lo = crew_chunk_start(t, m, n), hi = crew_chunk_start(t + 1, m, n);
     quicksort_dev(x + lo, hi - lo);
-}
-
-/* Processor t's group in the round with sequences of w processors: it merges
- * the sequence of processors [first, mid) (A) with that of [mid, end) (B).
- * mid >= p: A has no partner. */
-typedef struct {
-    int first, mid, end;
-    int np;     /* processors in the merge */
-    int i;      /* t is processor i of the merge, from 1 */
-    const uint64_t *a, *b;
-    size_t r, s;
-    size_t out; /* where the merged pair starts */
-} Group;
-
-__host__ __device__ static inline Group group_of(int t, int w, int p, const uint64_t *src, size_t m,
-                                        size_t n)
-{
-    Group g;
-    g.first = t / (2 * w) * (2 * w);
-    g.mid = g.first + w < p ? g.first + w : p;
-    g.end = g.first + 2 * w < p ? g.first + 2 * w : p;
-    g.np = g.end - g.first;
-    g.i = t - g.first + 1;
-    size_t k0 = chunk_start(g.first, m, n), k1 = chunk_start(g.mid, m, n),
-           k2 = chunk_start(g.end, m, n);
-    g.a = src + k0;
-    g.r = k1 - k0;
-    g.b = src + k1;
-    g.s = k2 - k1;
-    g.out = k0;
-    return g;
 }
 
 __global__ static void pivots_kernel(const uint64_t *src, size_t n, size_t m, int p, int w,
@@ -191,7 +152,7 @@ __global__ static void pivots_kernel(const uint64_t *src, size_t n, size_t m, in
     int t = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (t >= p)
         return;
-    Group g = group_of(t, w, p, src, m, n);
+    CrewGroup g = crew_group_of(t, w, p, src, m, n);
     if (g.mid < p && g.r > 0 && g.s > 0 && g.i <= g.np - 1)
         crew_place_pivots(g.a, g.r, g.b, g.s, g.np, g.i, v + 2 * (size_t)g.first);
 }
@@ -204,11 +165,11 @@ __global__ static void merge_kernel(const uint64_t *src, uint64_t *dst, size_t n
     int t = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (t >= p)
         return;
-    Group g = group_of(t, w, p, src, m, n);
+    CrewGroup g = crew_group_of(t, w, p, src, m, n);
     if (g.mid >= p) {
         /* No partner: the sequence passes unchanged, each processor copying
          * its own chunk. */
-        size_t lo = chunk_start(t, m, n), hi = chunk_start(t + 1, m, n);
+        size_t lo = crew_chunk_start(t, m, n), hi = crew_chunk_start(t + 1, m, n);
         for (size_t k = lo; k < hi; k++)
             dst[k] = src[k];
         return;
@@ -219,103 +180,27 @@ __global__ static void merge_kernel(const uint64_t *src, uint64_t *dst, size_t n
 
 /* ---- Trace (small inputs only: every round is copied back) ---- */
 
-static void trace_start(CrewSortTrace *t, const uint64_t *in, size_t n, size_t m, int p,
-                        int threads, int rounds)
-{
-    memset(t, 0, sizeof *t);
-    t->p = p;
-    t->block_dim = threads;
-    t->n = n;
-    t->m = m;
-    t->rounds = rounds;
-    t->input = (uint64_t *)xmalloc(n * sizeof *t->input);
-    memcpy(t->input, in, n * sizeof *t->input);
-    t->local = (uint64_t *)xmalloc(n * sizeof *t->local);
-    t->round = (CrewSortRound *)xmalloc((size_t)(rounds ? rounds : 1) * sizeof *t->round);
-}
-
-/* The CREW MERGE trace of one group, from the shared V and Q on the host. */
-static void trace_merge(CrewTrace *mt, const Group *gr, const CrewTriple *v, const size_t *qx,
-                        const size_t *qy, int threads)
-{
-    const int np = gr->np;
-    const size_t r = gr->r, s = gr->s;
-    memset(mt, 0, sizeof *mt);
-    mt->p = np;
-    mt->r = r;
-    mt->s = s;
-    mt->copy = r == 0 || s == 0;
-    mt->block_dim = threads;
-    mt->thread = (int *)xmalloc((size_t)(np + 1) * sizeof *mt->thread);
-    for (int i = 1; i <= np; i++)
-        mt->thread[i] = gr->first + i - 1;
-    if (mt->copy)
-        return;
-    mt->ca = crew_chunk(r, np);
-    mt->cb = crew_chunk(s, np);
-    mt->pa = (size_t *)xmalloc((size_t)np * sizeof *mt->pa);
-    mt->pb = (size_t *)xmalloc((size_t)np * sizeof *mt->pb);
-    for (int i = 1; i <= np - 1; i++) {
-        mt->pa[i] = crew_pivot_pos(i, mt->ca, r);
-        mt->pb[i] = crew_pivot_pos(i, mt->cb, s);
-    }
-    mt->v = (CrewTriple *)xmalloc((size_t)(2 * np - 1) * sizeof *mt->v);
-    memcpy(mt->v + 1, v + 2 * (size_t)gr->first + 1, (size_t)(2 * np - 2) * sizeof *mt->v);
-    mt->qx = (size_t *)xmalloc((size_t)(np + 2) * sizeof *mt->qx);
-    mt->qy = (size_t *)xmalloc((size_t)(np + 2) * sizeof *mt->qy);
-    memcpy(mt->qx + 1, qx + gr->first + 1, (size_t)np * sizeof *mt->qx);
-    memcpy(mt->qy + 1, qy + gr->first + 1, (size_t)np * sizeof *mt->qy);
-    mt->qx[np + 1] = r + 1;
-    mt->qy[np + 1] = s + 1;
-}
-
-/* Round u has just written dst: copy it, V and Q back and describe its groups. */
+/* Round u has just written dst: copy it, V and Q back and record the round. */
 static void trace_round(CrewSortTrace *t, int u, const CrewSortCuda *g, const uint64_t *dst)
 {
-    const int p = t->p, w = 1 << u;
-    const size_t n = t->n, m = t->m;
-    CrewSortRound *rd = &t->round[u];
-    rd->w = w;
-    rd->out = (uint64_t *)xmalloc(n * sizeof *rd->out);
-    GPU_CHECK(cudaMemcpy(rd->out, dst, n * sizeof *rd->out, cudaMemcpyDeviceToHost));
+    const int p = t->p;
+    const size_t n = t->n;
+    uint64_t *out = (uint64_t *)xmalloc(n * sizeof *out);
     CrewTriple *v = (CrewTriple *)xmalloc((size_t)(2 * p) * sizeof *v);
     size_t *qx = (size_t *)xmalloc((size_t)(p + 1) * sizeof *qx);
     size_t *qy = (size_t *)xmalloc((size_t)(p + 1) * sizeof *qy);
+    GPU_CHECK(cudaMemcpy(out, dst, n * sizeof *out, cudaMemcpyDeviceToHost));
     GPU_CHECK(cudaMemcpy(v, g->v, (size_t)(2 * p) * sizeof *v, cudaMemcpyDeviceToHost));
     GPU_CHECK(cudaMemcpy(qx, g->qx, (size_t)(p + 1) * sizeof *qx, cudaMemcpyDeviceToHost));
     GPU_CHECK(cudaMemcpy(qy, g->qy, (size_t)(p + 1) * sizeof *qy, cudaMemcpyDeviceToHost));
-
-    rd->n_groups = (int)(((long long)p + 2 * w - 1) / (2 * w));
-    rd->group = (CrewSortGroup *)xmalloc((size_t)rd->n_groups * sizeof *rd->group);
-    const uint64_t *src = u ? t->round[u - 1].out : t->local;
-    for (int k = 0; k < rd->n_groups; k++) {
-        Group gr = group_of(k * 2 * w, w, p, src, m, n);
-        CrewSortGroup *cg = &rd->group[k];
-        memset(cg, 0, sizeof *cg);
-        cg->first = gr.first;
-        cg->mid = gr.mid;
-        cg->end = gr.end;
-        cg->lo = gr.out;
-        cg->split = gr.out + gr.r;
-        cg->hi = gr.out + gr.r + gr.s;
-        cg->leftover = gr.mid >= p;
-        if (!cg->leftover)
-            trace_merge(&cg->merge, &gr, v, qx, qy, t->block_dim);
-    }
+    crew_sort_trace_round(t, u, out, v, qx, qy);
+    free(out);
     free(v);
     free(qx);
     free(qy);
 }
 
 /* ---- Host side ---- */
-
-int crew_sort_rounds(int p)
-{
-    int rounds = 0;
-    for (long long w = 1; w < p; w *= 2)
-        rounds++;
-    return rounds;
-}
 
 CrewSortCuda *crew_sort_cuda_create(size_t n)
 {
@@ -371,7 +256,7 @@ void crew_sort_cuda_sort(CrewSortCuda *g, const uint64_t *in, uint64_t *out,
     }
     size_t *qx = trace ? g->qx : NULL, *qy = trace ? g->qy : NULL;
     if (trace)
-        trace_start(trace, in, n, m, p, threads, rounds);
+        crew_sort_trace_start(trace, in, n, m, p, threads, rounds);
 
     cudaEvent_t *ev = g->ev;
     int e = 0;

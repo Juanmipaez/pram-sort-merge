@@ -19,6 +19,11 @@
                         "kernel_ms,kernel_min_ms,kernel_max_ms,total_ms,total_min_ms," \
                         "total_max_ms,round_ms,check,gpu,cuda,cpu,compiler"
 
+#define OMP_SORT_HEADER "date,implementation,variant,dataset,n,threads,chunk,rounds,reps," \
+                        "median_ms,min_ms,max_ms,local_sort_ms,v_ms,merge_ms,round_ms,check," \
+                        "cpu,affinity,core_type,omp_places,omp_proc_bind,omp_wait_policy," \
+                        "compiler"
+
 /* Room for the round_ms column: up to 24 rounds of "12345.678;". */
 #define CSV_ROUNDS_LEN 512
 
@@ -203,15 +208,37 @@ static void put_ms(FILE *f, double x, int last)
     put_field(f, num, last);
 }
 
-void bench_append_csv(const char *path, const BenchResult *r)
+/* The last columns of a CPU row: cpu, affinity, core_type, omp_places,
+ * omp_proc_bind, omp_wait_policy, compiler (ends the line). */
+static void put_cpu_fields(FILE *f, int threads)
 {
-    FILE *f = open_csv(path, HEADER);
     char cpu[256], aff[256];
     const char *core_type, *places = getenv("OMP_PLACES"), *bind = getenv("OMP_PROC_BIND"),
                *wait = getenv("OMP_WAIT_POLICY");
     cpu_model(cpu, sizeof cpu);
-    affinity(r->threads, aff, sizeof aff, &core_type);
+    affinity(threads, aff, sizeof aff, &core_type);
+    put_field(f, cpu, 0);
+    put_field(f, aff, 0);
+    put_field(f, core_type, 0);
+    put_field(f, places ? places : "", 0);
+    put_field(f, bind ? bind : "", 0);
+    put_field(f, wait ? wait : "", 0);
+    put_field(f, COMPILER, 1);
+}
 
+/* times[0..n) separated by ';', as one field. */
+static void put_rounds(FILE *f, const double *times, int n)
+{
+    char buf[CSV_ROUNDS_LEN] = "";
+    size_t len = 0;
+    for (int u = 0; u < n && len < sizeof buf; u++)
+        len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%.3f", u ? ";" : "", times[u]);
+    put_field(f, buf, 0);
+}
+
+void bench_append_csv(const char *path, const BenchResult *r)
+{
+    FILE *f = open_csv(path, HEADER);
     put_date(f);
     put_field(f, r->implementation, 0);
     put_field(f, r->variant, 0);
@@ -220,13 +247,25 @@ void bench_append_csv(const char *path, const BenchResult *r)
             r->median_ms, r->min_ms, r->max_ms);
     put_ms(f, r->gbps, 0);
     put_field(f, r->check_ok ? "ok" : "FAIL", 0);
-    put_field(f, cpu, 0);
-    put_field(f, aff, 0);
-    put_field(f, core_type, 0);
-    put_field(f, places ? places : "", 0);
-    put_field(f, bind ? bind : "", 0);
-    put_field(f, wait ? wait : "", 0);
-    put_field(f, COMPILER, 1);
+    put_cpu_fields(f, r->threads);
+    fclose(f);
+}
+
+void bench_append_omp_sort_csv(const char *path, const OmpSortResult *r)
+{
+    FILE *f = open_csv(path, OMP_SORT_HEADER);
+    put_date(f);
+    put_field(f, r->implementation, 0);
+    put_field(f, r->variant, 0);
+    put_field(f, r->dataset, 0);
+    fprintf(f, "%zu,%d,%zu,%d,%d,%.3f,%.3f,%.3f,", r->n, r->threads, r->chunk, r->rounds,
+            r->reps, r->median_ms, r->min_ms, r->max_ms);
+    put_ms(f, r->local_ms, 0);
+    put_ms(f, r->v_ms, 0);
+    put_ms(f, r->merge_ms, 0);
+    put_rounds(f, r->round_ms, r->rounds);
+    put_field(f, r->check_ok ? "ok" : "FAIL", 0);
+    put_cpu_fields(f, r->threads);
     fclose(f);
 }
 
@@ -264,12 +303,8 @@ void bench_append_gpu_csv(const char *path, const GpuBenchResult *r)
 void bench_append_gpu_sort_csv(const char *path, const GpuSortResult *r)
 {
     FILE *f = open_csv(path, GPU_SORT_HEADER);
-    char cpu[256], rounds[CSV_ROUNDS_LEN] = "";
+    char cpu[256];
     cpu_model(cpu, sizeof cpu);
-    size_t len = 0;
-    for (int u = 0; u < r->rounds && len < sizeof rounds; u++)
-        len += (size_t)snprintf(rounds + len, sizeof rounds - len, "%s%.3f", u ? ";" : "",
-                                r->round_ms[u]);
 
     put_date(f);
     put_field(f, r->implementation, 0);
@@ -288,7 +323,7 @@ void bench_append_gpu_sort_csv(const char *path, const GpuSortResult *r)
     put_ms(f, r->total_ms, 0);
     put_ms(f, r->total_min_ms, 0);
     put_ms(f, r->total_max_ms, 0);
-    put_field(f, rounds, 0);
+    put_rounds(f, r->round_ms, r->rounds);
     put_field(f, r->check_ok ? "ok" : "FAIL", 0);
     put_field(f, r->gpu, 0);
     put_field(f, r->cuda, 0);

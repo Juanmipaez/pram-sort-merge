@@ -21,10 +21,10 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu)) \
 
 PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp $(BUILD)/bandwidth $(BUILD)/cuda
 TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge \
-         $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda
+         $(BUILD)/test_crew_sort $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda
 # Code under test.
 TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o crew_merge_omp.o crew_trace.o \
-                                   crew_sort_trace.o)
+                                   crew_sort_trace.o crew_sort_omp.o)
 
 all: $(C_OBJS) $(CUDA_OBJS) $(PROGS)
 
@@ -41,7 +41,8 @@ $(BUILD)/seq: $(addprefix $(BUILD)/,seq_main.o bench.o check.o cli.o io.o seq_me
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
 $(BUILD)/omp: $(addprefix $(BUILD)/,omp_main.o bench.o check.o cli.o crew_merge_omp.o \
-                                    crew_trace.o io.o seq_merge.o seq_sort.o)
+                                    crew_sort_omp.o crew_sort_trace.o crew_trace.o io.o \
+                                    seq_merge.o seq_sort.o)
 	$(CC) $(CFLAGS) $^ -o $@ -lm
 
 $(BUILD)/bandwidth: $(addprefix $(BUILD)/,bandwidth.o bench.o cli.o io.o)

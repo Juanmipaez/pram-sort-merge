@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crew_common.h"
 #include "keys.h"
 
 static void *xmalloc(size_t size)
@@ -15,6 +16,91 @@ static void *xmalloc(size_t size)
     }
     return p;
 }
+
+/* ---- Building a trace ---- */
+
+void crew_sort_trace_start(CrewSortTrace *t, const uint64_t *in, size_t n, size_t m, int p,
+                           int block_dim, int rounds)
+{
+    memset(t, 0, sizeof *t);
+    t->p = p;
+    t->block_dim = block_dim;
+    t->n = n;
+    t->m = m;
+    t->rounds = rounds;
+    t->thread = xmalloc((size_t)p * sizeof *t->thread);
+    for (int k = 0; k < p; k++)
+        t->thread[k] = k;
+    t->input = xmalloc(n * sizeof *t->input);
+    memcpy(t->input, in, n * sizeof *t->input);
+    t->local = xmalloc(n * sizeof *t->local);
+    t->round = xmalloc((size_t)(rounds ? rounds : 1) * sizeof *t->round);
+}
+
+/* The CREW MERGE trace of one merge, from the round's shared V and Q. */
+static void trace_merge(CrewTrace *mt, const CrewGroup *gr, const CrewTriple *v,
+                        const size_t *qx, const size_t *qy, const CrewSortTrace *t)
+{
+    const int np = gr->np;
+    const size_t r = gr->r, s = gr->s;
+    memset(mt, 0, sizeof *mt);
+    mt->p = np;
+    mt->r = r;
+    mt->s = s;
+    mt->copy = r == 0 || s == 0;
+    mt->block_dim = t->block_dim;
+    mt->thread = xmalloc((size_t)(np + 1) * sizeof *mt->thread);
+    for (int i = 1; i <= np; i++)
+        mt->thread[i] = t->thread[gr->first + i - 1];
+    if (mt->copy)
+        return;
+    mt->ca = crew_chunk(r, np);
+    mt->cb = crew_chunk(s, np);
+    mt->pa = xmalloc((size_t)np * sizeof *mt->pa);
+    mt->pb = xmalloc((size_t)np * sizeof *mt->pb);
+    for (int i = 1; i <= np - 1; i++) {
+        mt->pa[i] = crew_pivot_pos(i, mt->ca, r);
+        mt->pb[i] = crew_pivot_pos(i, mt->cb, s);
+    }
+    mt->v = xmalloc((size_t)(2 * np - 1) * sizeof *mt->v);
+    memcpy(mt->v + 1, v + 2 * (size_t)gr->first + 1, (size_t)(2 * np - 2) * sizeof *mt->v);
+    mt->qx = xmalloc((size_t)(np + 2) * sizeof *mt->qx);
+    mt->qy = xmalloc((size_t)(np + 2) * sizeof *mt->qy);
+    memcpy(mt->qx + 1, qx + gr->first + 1, (size_t)np * sizeof *mt->qx);
+    memcpy(mt->qy + 1, qy + gr->first + 1, (size_t)np * sizeof *mt->qy);
+    mt->qx[np + 1] = r + 1;
+    mt->qy[np + 1] = s + 1;
+}
+
+void crew_sort_trace_round(CrewSortTrace *t, int u, const uint64_t *out, const CrewTriple *v,
+                           const size_t *qx, const size_t *qy)
+{
+    const int p = t->p, w = 1 << u;
+    const size_t n = t->n, m = t->m;
+    CrewSortRound *rd = &t->round[u];
+    rd->w = w;
+    rd->out = xmalloc(n * sizeof *rd->out);
+    memcpy(rd->out, out, n * sizeof *rd->out);
+    rd->n_groups = (int)(((long long)p + 2 * w - 1) / (2 * w));
+    rd->group = xmalloc((size_t)rd->n_groups * sizeof *rd->group);
+    const uint64_t *src = u ? t->round[u - 1].out : t->local;
+    for (int k = 0; k < rd->n_groups; k++) {
+        CrewGroup gr = crew_group_of(k * 2 * w, w, p, src, m, n);
+        CrewSortGroup *cg = &rd->group[k];
+        memset(cg, 0, sizeof *cg);
+        cg->first = gr.first;
+        cg->mid = gr.mid;
+        cg->end = gr.end;
+        cg->lo = gr.out;
+        cg->split = gr.out + gr.r;
+        cg->hi = gr.out + gr.r + gr.s;
+        cg->leftover = gr.mid >= p;
+        if (!cg->leftover)
+            trace_merge(&cg->merge, &gr, v, qx, qy, t);
+    }
+}
+
+/* ---- Printing ---- */
 
 /* Lines wrap before this column. */
 #define LINE_WIDTH 100
@@ -95,10 +181,15 @@ static void put_keys(const char *label, const uint64_t *keys, size_t n)
     line_end(&l);
 }
 
-/* "P3 (block 0, thread 2)" for processor t, 0-based. */
+/* "P3 (block 0, thread 2)" (CUDA) or "P3 (thread 2)" (OpenMP) for processor
+ * proc, 0-based. */
 static void put_proc(const CrewSortTrace *t, int proc)
 {
-    printf("P%d (block %d, thread %d)", proc + 1, proc / t->block_dim, proc % t->block_dim);
+    if (t->block_dim > 0)
+        printf("P%d (block %d, thread %d)", proc + 1, proc / t->block_dim,
+               proc % t->block_dim);
+    else
+        printf("P%d (thread %d)", proc + 1, t->thread[proc]);
 }
 
 /* "keys 6..10", "key 6" or "no keys" for the 0-based range [lo, hi). */
@@ -239,11 +330,15 @@ void crew_sort_trace_print(const CrewSortTrace *t, int float_values)
         if (key_len(t->input[k]) > key_width)
             key_width = key_len(t->input[k]);
     const int p = t->p;
-    printf("CREW SORT trace: n = %zu, p = %d (%d blocks x %d threads), %d merge round%s\n",
-           t->n, p, p / t->block_dim, t->block_dim, t->rounds, t->rounds == 1 ? "" : "s");
+    printf("CREW SORT trace: n = %zu, p = %d", t->n, p);
+    if (t->block_dim > 0)
+        printf(" (%d blocks x %d threads)", p / t->block_dim, t->block_dim);
+    printf(", %d merge round%s\n", t->rounds, t->rounds == 1 ? "" : "s");
     printf("Keys are printed as value#index (index: the record's row in the input, from 0)%s.\n"
-           "Positions are 1-based. Processor Pt is CUDA thread t-1 (global index).\n",
-           float_values ? ";\nthe value is the float32 the key encodes (see docs/keys.md)" : "");
+           "Positions are 1-based. %s\n",
+           float_values ? ";\nthe value is the float32 the key encodes (see docs/keys.md)" : "",
+           t->block_dim > 0 ? "Processor Pt is CUDA thread t-1 (global index)."
+                            : "Processor Pt is OpenMP thread t-1 when the team has p threads.");
 
     printf("\nStep 1: each processor sorts its chunk with QUICKSORT"
            " (chunks of m = ceil(%zu/%d) = %zu%s)\n", t->n, p, t->m,
@@ -300,6 +395,7 @@ void crew_sort_trace_free(CrewSortTrace *t)
         free(rd->out);
     }
     free(t->round);
+    free(t->thread);
     free(t->input);
     free(t->local);
     *t = (CrewSortTrace){ 0 };

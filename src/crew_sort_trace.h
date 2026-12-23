@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/* In a round, processors [first, end) (0-based: processor t is CUDA thread t)
+/* In a round, processors [first, end) (0-based)
  * merge the sequence made by [first, mid) with the one made by [mid, end).
  * Key positions are 0-based offsets into the round's input and output. */
 typedef struct {
@@ -25,7 +25,8 @@ typedef struct {
                                unchanged by its own processors */
     CrewTrace merge;        /* if not leftover: the CREW MERGE of A and B by
                                end - first processors, numbered from 1 there
-                               (merge.thread[i] = first + i - 1) */
+                               (merge.thread[i] = thread[first + i - 1] of
+                               the CrewSortTrace) */
 } CrewSortGroup;
 
 typedef struct {
@@ -36,7 +37,9 @@ typedef struct {
 } CrewSortRound;
 
 typedef struct {
-    int p, block_dim;       /* block_dim: CUDA threads per block */
+    int p, block_dim;       /* block_dim: CUDA threads per block; 0 for OpenMP */
+    int *thread;            /* [0..p): what ran processor t: the CUDA global
+                               thread index (t), or the OpenMP thread number */
     size_t n, m;            /* m = ceil(n/p): keys per processor (the last
                                chunks are shorter or empty, never padded) */
     uint64_t *input;        /* [0..n) */
@@ -44,6 +47,20 @@ typedef struct {
     int rounds;             /* ceil(log2 p) */
     CrewSortRound *round;
 } CrewSortTrace;
+
+/* Starts *t for sorting in[0..n) with p processors and ceil(log2 p) rounds,
+ * chunks of m keys: copies the input, allocates local and the rounds, and
+ * sets thread[t] = t. block_dim as above. */
+void crew_sort_trace_start(CrewSortTrace *t, const uint64_t *in, size_t n, size_t m, int p,
+                           int block_dim, int rounds);
+
+/* Records round u (0-based, w = 2^u), whose input is the previous round's
+ * output (or local) and which wrote out[0..n): copies out and describes its
+ * groups. v and qx, qy are the round's V and Q of every merge, as the sorts
+ * keep them: the merge whose processors start at `first` has its V[1..] at
+ * v[2 first + 1..] and its Q(i) at qx[first + i], qy[first + i]. */
+void crew_sort_trace_round(CrewSortTrace *t, int u, const uint64_t *out, const CrewTriple *v,
+                           const size_t *qx, const size_t *qy);
 
 /* Prints the trace in the 1-based notation of the course notes. If
  * float_values, a key's value is printed as the float32 it encodes (see

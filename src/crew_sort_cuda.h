@@ -1,12 +1,14 @@
 /* CREW SORT (Akl) on the GPU: every CUDA thread is one PRAM processor, so
  * p = blocks x threads per block. The spec is in CLAUDE.md ("Algorithm spec:
- * CREW SORT"); each merge is the CREW MERGE of crew_merge_dev.cuh. */
+ * CREW SORT"); each merge is the CREW MERGE of crew_common.h and
+ * crew_merge_dev.cuh. */
 #ifndef CREW_SORT_CUDA_H
 #define CREW_SORT_CUDA_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "crew_common.h"   /* crew_sort_rounds */
 #include "crew_sort_trace.h"
 
 #ifdef __cplusplus
@@ -33,9 +35,6 @@ typedef struct {
     float d2h_ms;
     float total_ms;
 } CrewSortCudaTimes;
-
-/* ceil(log2 p) for p >= 1: the number of merge rounds. */
-int crew_sort_rounds(int p);
 
 CrewSortCuda *crew_sort_cuda_create(size_t n);
 void crew_sort_cuda_destroy(CrewSortCuda *g);

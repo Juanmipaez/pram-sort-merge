@@ -3,8 +3,8 @@
  * Processor i (1-based) is the CUDA thread with global index i - 1. Two
  * kernels, and the boundary between them is the only barrier: kernel 1 places
  * the pivots in V (steps 1 and 2), kernel 2 computes each Q(i) and merges
- * (step 3). What each processor does is in crew_merge_dev.cuh, which
- * crew_sort_cuda.cu shares.
+ * (step 3). What each processor does is in crew_common.h (shared with the
+ * OpenMP code) and crew_merge_dev.cuh (shared with crew_sort_cuda.cu).
  */
 #include "crew_merge_cuda.h"
 
