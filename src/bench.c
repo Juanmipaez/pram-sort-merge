@@ -232,7 +232,9 @@ static void put_rounds(FILE *f, const double *times, int n)
     char buf[CSV_ROUNDS_LEN] = "";
     size_t len = 0;
     for (int u = 0; u < n && len < sizeof buf; u++)
-        len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%.3f", u ? ";" : "", times[u]);
+        len += times[u] < 0 ? (size_t)snprintf(buf + len, sizeof buf - len, "%s", u ? ";" : "")
+                            : (size_t)snprintf(buf + len, sizeof buf - len, "%s%.3f",
+                                               u ? ";" : "", times[u]);
     put_field(f, buf, 0);
 }
 

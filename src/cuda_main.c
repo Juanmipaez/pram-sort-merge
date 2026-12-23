@@ -17,8 +17,8 @@
  *                and print the pivots, V, each Q(i) and the segment of C each
  *                processor writes, as build/omp merge --trace does
  *
- *   build/cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]
- *                        [--csv PATH | --no-csv] [--trace]
+ *   build/cuda sort FILE [--launch BxT[,BxT...]] [--variant V[,V...]] [--n N]
+ *                        [--reps R] [--csv PATH | --no-csv] [--trace]
  *        CREW SORT on the GPU, one PRAM processor per CUDA thread, on the
  *        first N keys of FILE (all by default). --launch, --n and --reps as
  *        for merge; rows go to results/gpu_sort.csv by default, with the
@@ -27,6 +27,13 @@
  *        processor's chunk and every merge of every round (pivots, V, Q(i)
  *        and segments). Values print as floats if the meta.json next to FILE
  *        says float32 (the flights).
+ *        --variant: how the sort runs on the GPU (crew_sort_cuda.h): v0 (the
+ *        default), net, block, shared, shared-net, or a list; every launch
+ *        runs with every variant, one row each (variant column "crew-sort"
+ *        for v0, "crew-sort-<name>" for the others). A launch a variant can't
+ *        run (its keys don't fit in shared memory) is skipped with a message.
+ *        For block and shared, local_sort_ms includes the in-block rounds,
+ *        whose round_ms entries are empty.
  *
  *   build/cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]
  *        Device-memory bandwidth (read, write and copy kernels, device to
@@ -66,6 +73,8 @@
 typedef struct {
     int blocks[MAX_LAUNCHES], threads[MAX_LAUNCHES];
     int n_launches;
+    CrewSortVariant variants[CREW_SORT_N_VARIANTS];
+    int n_variants;
     size_t n;          /* SIZE_MAX: all keys (merge, sort) or BW_DEFAULT_N (bandwidth) */
     int reps;
     const char *csv;   /* NULL: no row */
@@ -77,8 +86,9 @@ static void usage(void)
     fprintf(stderr,
             "usage: cuda merge A B [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
             "                      [--csv PATH | --no-csv] [--trace]\n"
-            "       cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
-            "                      [--csv PATH | --no-csv] [--trace]\n"
+            "       cuda sort FILE [--launch BxT[,BxT...]] [--variant V[,V...]] [--n N]\n"
+            "                      [--reps R] [--csv PATH | --no-csv] [--trace]\n"
+            "                      (V: v0 net block shared shared-net)\n"
             "       cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]\n");
     exit(2);
 }
@@ -111,6 +121,33 @@ static void parse_launches(const char *s, Options *o)
     exit(2);
 }
 
+/* "v0,shared" into o->variants. */
+static void parse_variants(const char *s, Options *o)
+{
+    o->n_variants = 0;
+    const char *p = s;
+    while (*p) {
+        size_t len = strcspn(p, ",");
+        int found = -1;
+        for (int v = 0; v < CREW_SORT_N_VARIANTS; v++)
+            if (strlen(CREW_SORT_VARIANT_NAMES[v]) == len
+                && strncmp(p, CREW_SORT_VARIANT_NAMES[v], len) == 0)
+                found = v;
+        if (found < 0 || o->n_variants == CREW_SORT_N_VARIANTS) {
+            fprintf(stderr, "not a list of variants (v0 net block shared shared-net): %s\n", s);
+            exit(2);
+        }
+        o->variants[o->n_variants++] = (CrewSortVariant)found;
+        p += len;
+        if (*p == ',')
+            p++;
+    }
+    if (o->n_variants == 0) {
+        fprintf(stderr, "--variant needs at least one variant\n");
+        exit(2);
+    }
+}
+
 typedef enum { CMD_MERGE, CMD_SORT, CMD_BANDWIDTH } Command;
 
 static void parse_options(int argc, char **argv, Options *o, Command cmd)
@@ -120,6 +157,8 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
     o->blocks[0] = 32;
     o->threads[0] = 128;
     o->n_launches = 1;
+    o->variants[0] = CREW_SORT_V0;
+    o->n_variants = 1;
     o->n = SIZE_MAX;
     o->reps = 5;
     o->csv = cmd == CMD_SORT ? "results/gpu_sort.csv" : "results/gpu.csv";
@@ -133,6 +172,8 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
             usage();
         else if (launches && strcmp(argv[i], "--launch") == 0)
             parse_launches(argv[++i], o);
+        else if (cmd == CMD_SORT && strcmp(argv[i], "--variant") == 0)
+            parse_variants(argv[++i], o);
         else if (strcmp(argv[i], "--n") == 0)
             o->n = cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--reps") == 0)
@@ -144,8 +185,8 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
     }
     if (i != argc || o->reps < 1 || o->reps > MAX_REPS)
         usage();
-    if (o->trace && o->n_launches != 1) {
-        fprintf(stderr, "--trace takes a single --launch BxT\n");
+    if (o->trace && (o->n_launches != 1 || o->n_variants != 1)) {
+        fprintf(stderr, "--trace takes a single --launch BxT and a single --variant\n");
         exit(2);
     }
 }
@@ -299,8 +340,14 @@ static int run_sort(const char *path, const Options *o)
                     TRACE_MAX);
             exit(2);
         }
+        char why[256];
+        if (!crew_sort_cuda_supported(g, o->blocks[0], o->threads[0], o->variants[0], why,
+                                      sizeof why)) {
+            fprintf(stderr, "%s\n", why);
+            exit(2);
+        }
         CrewSortTrace t;
-        crew_sort_cuda_sort(g, in, out, o->blocks[0], o->threads[0], NULL, &t);
+        crew_sort_cuda_sort(g, in, out, o->blocks[0], o->threads[0], o->variants[0], NULL, &t);
         printf("%s (%s)\n", gpu, cuda);
         crew_sort_trace_print(&t, cli_float_values(path));
         crew_sort_trace_free(&t);
@@ -316,21 +363,34 @@ static int run_sort(const char *path, const Options *o)
     int all_ok = 1;
     static double h2d[MAX_REPS], local[MAX_REPS], vk[MAX_REPS], mk[MAX_REPS], d2h[MAX_REPS],
                   kern[MAX_REPS], total[MAX_REPS], round[CREW_SORT_MAX_ROUNDS][MAX_REPS];
-    for (int k = 0; k < o->n_launches; k++) {
-        const int blocks = o->blocks[k], threads = o->threads[k], p = blocks * threads;
-        const int rounds = crew_sort_rounds(p);
+    for (int k = 0; k < o->n_launches * o->n_variants; k++) {
+        const int blocks = o->blocks[k / o->n_variants], threads = o->threads[k / o->n_variants];
+        const int p = blocks * threads, rounds = crew_sort_rounds(p);
+        const CrewSortVariant variant = o->variants[k % o->n_variants];
+        const char *vname = CREW_SORT_VARIANT_NAMES[variant];
+        char why[256], variant_col[64];
+        if (!crew_sort_cuda_supported(g, blocks, threads, variant, why, sizeof why)) {
+            fprintf(stderr, "skipping %dx%d: %s\n", blocks, threads, why);
+            continue;
+        }
+        snprintf(variant_col, sizeof variant_col, variant == CREW_SORT_V0 ? "crew-sort"
+                                                                         : "crew-sort-%s",
+                 vname);
+        const int block_rounds = crew_sort_cuda_block_rounds(variant, p, threads);
         int ok = 1;
         double warm_start = bench_now();
         for (int rep = -1; rep < o->reps; rep++) {   /* rep -1 is the warm-up */
             memset(out, 0, n * sizeof *out);
             CrewSortCudaTimes t;
-            crew_sort_cuda_sort(g, in, out, blocks, threads, &t, NULL);
+            crew_sort_cuda_sort(g, in, out, blocks, threads, variant, &t, NULL);
             ok &= check_sorted(out, n) && check_hash(out, n) == want;
             if (rep >= 0) {
                 h2d[rep] = t.h2d_ms;
                 local[rep] = t.local_ms;
                 vk[rep] = mk[rep] = 0;
-                for (int u = 0; u < rounds; u++) {
+                for (int u = 0; u < block_rounds; u++)
+                    round[u][rep] = -1;     /* inside local_ms */
+                for (int u = block_rounds; u < rounds; u++) {
                     vk[rep] += t.v_ms[u];
                     mk[rep] += t.merge_ms[u];
                     round[u][rep] = (double)t.v_ms[u] + t.merge_ms[u];
@@ -344,7 +404,7 @@ static int run_sort(const char *path, const Options *o)
         }
 
         double round_ms[CREW_SORT_MAX_ROUNDS];
-        GpuSortResult res = { .implementation = "cuda", .variant = "crew-sort",
+        GpuSortResult res = { .implementation = "cuda", .variant = variant_col,
                               .dataset = path, .n = n, .blocks = blocks,
                               .threads_per_block = threads, .chunk = (n + p - 1) / p,
                               .rounds = rounds, .reps = o->reps, .round_ms = round_ms,
@@ -359,18 +419,21 @@ static int run_sort(const char *path, const Options *o)
         for (int u = 0; u < rounds; u++)
             stats3(round[u], o->reps, &round_ms[u], NULL, NULL);
 
-        printf("cuda crew-sort  %s  n=%zu  %dx%d (p=%d, %zu keys each, %d rounds)\n", path, n,
-               blocks, threads, p, res.chunk, rounds);
+        printf("cuda crew-sort %s  %s  n=%zu  %dx%d (p=%d, %zu keys each, %d rounds, %d in-block)\n",
+               vname, path, n, blocks, threads, p, res.chunk, rounds, block_rounds);
         print_times("kernels:", kern, o->reps);
         print_times("total:", total, o->reps);
-        printf("  median: kernels %.3f ms (local sort %.3f + V %.3f + merges %.3f);"
+        printf("  median: kernels %.3f ms (local sort%s %.3f + V %.3f + merges %.3f);"
                " h2d %.3f, d2h %.3f, total %.3f ms  check: %s\n",
-               res.kernel_ms, res.local_ms, res.v_ms, res.merge_ms, res.h2d_ms, res.d2h_ms,
-               res.total_ms, ok ? "ok" : "FAILED");
+               res.kernel_ms, block_rounds ? " + in-block rounds" : "", res.local_ms, res.v_ms,
+               res.merge_ms, res.h2d_ms, res.d2h_ms, res.total_ms, ok ? "ok" : "FAILED");
         if (rounds > 0) {
             printf("  rounds:");
             for (int u = 0; u < rounds; u++)
-                printf(" %.3f", round_ms[u]);
+                if (round_ms[u] < 0)
+                    printf(" -");
+                else
+                    printf(" %.3f", round_ms[u]);
             printf(" ms\n");
         }
         if (o->csv)

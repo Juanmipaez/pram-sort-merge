@@ -2,7 +2,10 @@
  * it must equal seq_quicksort's position by position (which also makes it
  * sorted and a permutation of the input).
  *
- * For small inputs the trace is checked too (check_sort_trace.h).
+ * Every variant (crew_sort_cuda.h) runs the same CREW SORT, so each one must
+ * give that output and pass the same trace check, the in-block rounds of
+ * block and shared included. For small inputs the trace is checked too
+ * (check_sort_trace.h).
  *
  * Skipped, without failing, if there is no CUDA device. crew_merge_omp runs
  * on a single thread, as in test_crew_merge_cuda.c. */
@@ -47,20 +50,23 @@ static void try_sort(size_t n, Pattern pattern, uint64_t *seed)
     int small = n <= SMALL_SIZE;
     const Launch *launches = small ? SMALL : BIG;
     size_t n_launches = small ? n_small : sizeof BIG / sizeof *BIG;
-    for (size_t li = 0; li < n_launches; li++) {
-        Launch L = launches[li];
+    for (size_t li = 0; li < n_launches * CREW_SORT_N_VARIANTS; li++) {
+        Launch L = launches[li / CREW_SORT_N_VARIANTS];
+        CrewSortVariant var = (CrewSortVariant)(li % CREW_SORT_N_VARIANTS);
+        char what[128], why[256];
+        snprintf(what, sizeof what, "%s %dx%d %s n=%zu", CREW_SORT_VARIANT_NAMES[var], L.blocks,
+                 L.threads, PATTERN_NAMES[pattern], n);
+        if (!crew_sort_cuda_supported(g, L.blocks, L.threads, var, why, sizeof why))
+            continue;   /* SHARED with too many keys per block */
         memset(out, 0, n * sizeof *out);
-        crew_sort_cuda_sort(g, in, out, L.blocks, L.threads, NULL, NULL);
+        crew_sort_cuda_sort(g, in, out, L.blocks, L.threads, var, NULL, NULL);
         size_t diff = check_first_diff(out, want, n);
-        char what[128];
-        snprintf(what, sizeof what, "%dx%d %s n=%zu", L.blocks, L.threads,
-                 PATTERN_NAMES[pattern], n);
         CHECK(diff == n, "%s: first difference at %zu", what, diff);
 
         if (small) {
             CrewSortTrace t;
             memset(out, 0, n * sizeof *out);
-            crew_sort_cuda_sort(g, in, out, L.blocks, L.threads, NULL, &t);
+            crew_sort_cuda_sort(g, in, out, L.blocks, L.threads, var, NULL, &t);
             CHECK(check_first_diff(out, want, n) == n, "%s: traced run", what);
             check_sort_trace(&t, in, n, L.blocks * L.threads, L.threads, want, what);
             crew_sort_trace_free(&t);
@@ -70,7 +76,7 @@ static void try_sort(size_t n, Pattern pattern, uint64_t *seed)
     /* in and out may be the same buffer. */
     if (n > 0) {
         memcpy(out, in, n * sizeof *out);
-        crew_sort_cuda_sort(g, out, out, 3, 11, NULL, NULL);
+        crew_sort_cuda_sort(g, out, out, 3, 11, CREW_SORT_V0, NULL, NULL);
         CHECK(check_first_diff(out, want, n) == n, "in place, %s n=%zu", PATTERN_NAMES[pattern],
               n);
     }
@@ -98,6 +104,15 @@ int main(void)
               && crew_sort_rounds(4096) == 12 && crew_sort_rounds(4097) == 13
               && crew_sort_rounds(CREW_SORT_MAX_P) == 24,
           "ceil(log2 p)");
+    CHECK(crew_sort_cuda_block_rounds(CREW_SORT_V0, 4096, 128) == 0
+              && crew_sort_cuda_block_rounds(CREW_SORT_NET, 4096, 128) == 0
+              && crew_sort_cuda_block_rounds(CREW_SORT_BLOCK, 4096, 128) == 7
+              && crew_sort_cuda_block_rounds(CREW_SORT_SHARED, 4096, 128) == 7
+              && crew_sort_cuda_block_rounds(CREW_SORT_SHARED, 33, 11) == 0
+              && crew_sort_cuda_block_rounds(CREW_SORT_SHARED, 12, 12) == 2
+              && crew_sort_cuda_block_rounds(CREW_SORT_SHARED, 16, 16) == 4
+              && crew_sort_cuda_block_rounds(CREW_SORT_SHARED_NET, 5, 5) == 0,
+          "in-block rounds");
 
     uint64_t seed = 7;
     for (size_t i = 0; i < N_SIZES; i++)

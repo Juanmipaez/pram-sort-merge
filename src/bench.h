@@ -77,14 +77,15 @@ void bench_append_gpu_csv(const char *path, const GpuBenchResult *r);
 /* One GPU sort (CREW SORT). Medians of each phase over the timed runs. */
 typedef struct {
     const char *implementation; /* "cuda" */
-    const char *variant;        /* "crew-sort" */
+    const char *variant;        /* "crew-sort" (v0), "crew-sort-shared", ... */
     const char *dataset;
     size_t n;
     int blocks, threads_per_block;
     size_t chunk;               /* keys per processor, ceil(n/p) */
     int rounds;                 /* merge rounds, ceil(log2 p) */
     int reps;
-    double h2d_ms, local_ms;    /* local_ms: each processor's QUICKSORT */
+    double h2d_ms, local_ms;    /* local_ms: each processor's local sort
+                                   (v1 BLOCK/SHARED: and the in-block rounds) */
     double v_ms, merge_ms;      /* all rounds' kernel 1 (pivots, V) and kernel 2 */
     double d2h_ms;
     double kernel_ms, kernel_min_ms, kernel_max_ms;     /* local sort + all rounds */
@@ -95,7 +96,8 @@ typedef struct {
 } GpuSortResult;
 
 /* Appends r as one CSV row to path, as bench_append_gpu_csv. The round_ms
- * column holds the rounds' times separated by ';'. */
+ * column holds the rounds' times separated by ';', with an empty entry for a
+ * time < 0 (a round run inside the local sort kernel by a v1 variant). */
 void bench_append_gpu_sort_csv(const char *path, const GpuSortResult *r);
 
 #endif
