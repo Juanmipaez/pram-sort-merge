@@ -1,0 +1,48 @@
+--- run started 2026-12-23T10:11:08-05:00
+kernel: 7.3.8-1-cachyos
+gpu: NVIDIA GeForce RTX 5070 Laptop GPU, 620.85.02, 8151 MiB, 5, 16
+gpu max clocks (sm, mem): 3090 MHz, 12001 MHz
+gpu power limit: [N/A]
+gpu at start (pstate, temp, power, sm clock): P2, 47.00, 11.44 W, 1125 MHz
+cuda: Cuda compilation tools, release 13.5, V13.5.79
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+seq baselines on CPU 2 (P-cores: 0-7)
+platform_profile: balanced
+on AC: 1
+memory: 30 GiB
+parts: all
+load average at start: 0.76 0.99 0.98 2/1639 504282
+gpu at end (pstate, temp, power, sm clock): P0, 60.53, 43.14 W, 2347 MHz
+load average at end: 1.06 1.11 1.04 1/1627 517027
+--- run started 2026-12-23T10:25:20-05:00
+kernel: 7.3.8-1-cachyos
+gpu: NVIDIA GeForce RTX 5070 Laptop GPU, 620.85.02, 8151 MiB, 5, 16
+gpu max clocks (sm, mem): 3090 MHz, 12001 MHz
+gpu power limit: [N/A]
+gpu at start (pstate, temp, power, sm clock): P2, 49.19, 11.50 W, 1125 MHz
+cuda: Cuda compilation tools, release 13.5, V13.5.79
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+seq baselines on CPU 2 (P-cores: 0-7)
+platform_profile: balanced
+on AC: 1
+memory: 30 GiB
+parts: random
+load average at start: 0.40 0.82 0.94 1/1650 519446
+gpu at end (pstate, temp, power, sm clock): P2, 66.34, 68.69 W, 2250 MHz
+load average at end: 0.80 0.87 0.95 1/1651 520368
+--- run started 2026-12-23T10:28:15-05:00
+kernel: 7.3.8-1-cachyos
+gpu: NVIDIA GeForce RTX 5070 Laptop GPU, 620.85.02, 8151 MiB, 5, 16
+gpu max clocks (sm, mem): 3090 MHz, 12001 MHz
+gpu power limit: [N/A]
+gpu at start (pstate, temp, power, sm clock): P2, 47.84, 11.47 W, 1110 MHz
+cuda: Cuda compilation tools, release 13.5, V13.5.79
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+seq baselines on CPU 2 (P-cores: 0-7)
+platform_profile: balanced
+on AC: 1
+memory: 30 GiB
+parts: balance
+load average at start: 0.25 0.66 0.86 1/1651 522752
+gpu at end (pstate, temp, power, sm clock): P2, 50.22, 12.81 W, 225 MHz
+load average at end: 1.38 1.03 0.98 2/1652 525233

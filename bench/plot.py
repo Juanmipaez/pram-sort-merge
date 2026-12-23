@@ -2,6 +2,7 @@
 
     .venv/bin/python bench/plot.py omp-scaling [--dir results/omp_scaling] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-merge [--dir results/gpu_merge] [--out docs/img]
+    .venv/bin/python bench/plot.py gpu-sort [--dir results/gpu_sort] [--out docs/img]
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
   omp_merge_speedup.png  CREW MERGE speedup over SEQUENTIAL MERGE vs threads
@@ -17,6 +18,15 @@ results/omp_scaling):
                            next to SEQUENTIAL MERGE and the best OpenMP CREW MERGE
   gpu_merge_gbps.png       GPU CREW MERGE GB/s vs p, by input size, vs the copy ceiling
   gpu_merge_breakdown.png  where the time goes: CPU vs GPU, kernels vs transfers
+
+gpu-sort (ROADMAP M6, data from bench/sweep_gpu_sort.sh, the GPU copy ceiling
+from results/gpu_merge/bandwidth.csv):
+  gpu_sort_time.png    left: all flights, time vs p (kernels, local sort, merge
+                       rounds, with transfers) next to the sequential sorts;
+                       right: best GPU time vs n next to the sequential sorts
+  gpu_sort_rounds.png  per-round breakdown at a few launches: stacked phases,
+                       and each round's time against the copy-bandwidth floor
+                       (dashed: the same launches on random keys)
 """
 import argparse
 import glob
@@ -391,10 +401,161 @@ def plot_gpu_breakdown(gpu, omp, out):
     plt.close(fig)
 
 
+# --- gpu-sort --------------------------------------------------------------
+
+SEQ_SORTS = {  # variant -> (label, color, line style, label above the line?)
+    "mergesort": ("MERGESORT, 1 P-core", "#666666", "--", False),
+    "quicksort": ("QUICKSORT, 1 P-core", "#8c8c8c", "-.", True),
+    "qsort": ("C qsort, 1 P-core", "#b3b3b3", ":", False),
+}
+SORT_SERIES = {  # column -> (label, color, marker)
+    "total_ms": ("GPU with transfers", "#f47230", "s"),
+    "kernel_ms": ("GPU kernels (local sort + rounds)", "#257de0", "o"),
+    "local_sort_ms": ("local QUICKSORT kernel", "#f2a600", "D"),
+    "rounds_ms": ("all merge rounds (V + merge)", "#00b894", "^"),
+}
+SORT_PHASES = [  # stacked segments: column, label, color
+    ("h2d_ms", "copy keys to GPU", "#f2a600"),
+    ("local_sort_ms", "local QUICKSORT", "#ee7fac"),
+    ("rounds_ms", "merge rounds (one segment each)", "#257de0"),
+    ("d2h_ms", "copy keys back", "#8c8c8c"),
+]
+
+
+def sort_rows(folder):
+    """(GPU rows on the flights, GPU rows on random keys, sequential rows)."""
+    df = load(folder)
+    flights = df["dataset"].str.contains("flights")
+    gpu = df[df["implementation"] == "cuda"].copy()
+    seq = df[(df["implementation"] == "seq") & flights]
+    if gpu.empty or seq.empty:
+        raise SystemExit(f"need GPU rows and seq rows in {folder}")
+    gpu["rounds_ms"] = gpu["v_ms"] + gpu["merge_ms"]
+    gpu["round_list"] = gpu["round_ms"].map(
+        lambda s: [float(x) for x in str(s).split(";") if x not in ("", "nan")])
+    gpu["launch"] = (gpu["blocks"].astype(int).astype(str) + "x"
+                     + gpu["threads_per_block"].astype(int).astype(str))
+    return gpu[gpu["dataset"].str.contains("flights")], gpu[gpu["source"] == "random"], seq
+
+
+def sort_series(gpu, n):
+    """The p series at n: 256 threads per block (p = 256 is 1x256)."""
+    r = gpu[(gpu["n"] == n) & (gpu["threads_per_block"] == 256)]
+    return r.sort_values("p")
+
+
+def seq_sort(seq, variant, n):
+    r = seq[(seq["variant"] == variant) & (seq["n"] == n)]
+    if len(r) != 1:
+        raise SystemExit(f"expected one seq {variant} row at n={n}, got {len(r)}")
+    return r.iloc[0]["median_ms"]
+
+
+def plot_sort_time(gpu, seq, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(12, 4.8))
+    n = gpu["n"].max()
+    rows = sort_series(gpu, n)
+    for col, (label, color, marker) in SORT_SERIES.items():
+        ax0.plot(rows["p"], rows[col], color=color, marker=marker, ms=4, label=label)
+    for v, (label, color, ls, above) in SEQ_SORTS.items():
+        t = seq_sort(seq, v, n)
+        ax0.axhline(t, color=color, ls=ls, lw=1.2, zorder=0)
+        ax0.annotate(f"{label} ({t / 1e3:.2f} s)", (rows["p"].max() * 1.3, t),
+                     xytext=(0, 3 if above else -3), textcoords="offset points", ha="right",
+                     va="bottom" if above else "top", fontsize=8, color=TEXT2)
+    best = rows.loc[rows["kernel_ms"].idxmin()]
+    ax0.annotate(f"{best['kernel_ms']:.0f} ms ({best['launch']})", (best["p"], best["kernel_ms"]),
+                 xytext=(0, -12), textcoords="offset points", ha="center", va="top", fontsize=8,
+                 color=TEXT)
+    p_axis(ax0, 2**8, 2**24)
+    ax0.set_yscale("log")
+    ax0.set_xlabel("p = CUDA threads (PRAM processors), 256 per block")
+    ax0.set_ylabel("median time (ms, log scale)")
+    ax0.set_title(f"All flights, n = {size_label(n)}", loc="left")
+    ax0.legend(loc="lower left", fontsize=8)
+
+    sizes = sorted(gpu["n"].unique())
+    best_k = [gpu[gpu["n"] == m]["kernel_ms"].min() for m in sizes]
+    best_t = [gpu[gpu["n"] == m]["total_ms"].min() for m in sizes]
+    ax1.plot(sizes, best_t, color=SORT_SERIES["total_ms"][1], marker="s", ms=4,
+             label="GPU with transfers, best launch")
+    ax1.plot(sizes, best_k, color=SORT_SERIES["kernel_ms"][1], marker="o", ms=4,
+             label="GPU kernels, best launch")
+    for v, (label, color, ls, _) in SEQ_SORTS.items():
+        ax1.plot(sizes, [seq_sort(seq, v, m) for m in sizes], color=color, ls=ls, lw=1.5,
+                 marker=".", label=label)
+    ax1.set_xscale("log")
+    ax1.set_yscale("log")
+    ax1.set_xticks(sizes, [size_label(m) for m in sizes])
+    ax1.minorticks_off()
+    ax1.set_xlabel("n (first n flights)")
+    ax1.set_title("Best launch at each n vs the sequential sorts", loc="left")
+    ax1.legend(loc="upper left", fontsize=8)
+    fig.suptitle("CREW SORT on the RTX 5070 Laptop (flights by arrival delay)",
+                 x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_sort_time.png"))
+    plt.close(fig)
+
+
+ROUND_LAUNCHES = ["32x128", "256x256", "4096x256", "16384x256", "65536x256"]
+
+
+def plot_sort_rounds(gpu, rnd, bw, out):
+    n = gpu["n"].max()
+    rows = gpu[gpu["n"] == n].set_index("launch")
+    rnd = rnd[rnd["n"] == n].set_index("launch")
+    launches = [l for l in ROUND_LAUNCHES if l in rows.index]
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(13, 4.8), gridspec_kw={"width_ratios": [1.2, 1]})
+    for y, l in enumerate(launches[::-1]):
+        r = rows.loc[l]
+        left = 0
+        for col, _, color in SORT_PHASES:
+            if col == "rounds_ms":
+                for u, w in enumerate(r["round_list"]):
+                    ax0.barh(y, w, left=left, color=color if u % 2 == 0 else "#519ced",
+                             height=0.6, linewidth=0)
+                    left += w
+                # V is inside each round's time; the rounds' sum is kernel - local sort.
+            else:
+                ax0.barh(y, r[col], left=left, color=color, height=0.6, linewidth=0)
+                left += r[col]
+        ax0.annotate(f"{r['total_ms']:.0f} ms", (left, y), xytext=(4, 0), textcoords="offset points",
+                     va="center", fontsize=8, color=TEXT)
+    ax0.set_yticks(range(len(launches)),
+                   [f"{l}\np = {p_label(rows.loc[l, 'p'])}, {int(rows.loc[l, 'rounds'])} rounds"
+                    for l in launches[::-1]])
+    ax0.grid(axis="y", visible=False)
+    ax0.set_xlabel("ms (medians)")
+    ax0.set_title(f"Where the time goes, n = {size_label(n)}", loc="left")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in SORT_PHASES]
+    ax0.legend(handles, [lbl for _, lbl, _ in SORT_PHASES], loc="lower right", fontsize=8)
+
+    ramp = ["#9dc8f7", "#519ced", "#2370cd", "#1757ac", "#0e3d7e"]   # blue, light -> dark
+    for l, color in zip(launches, ramp[-len(launches):]):
+        rl = rows.loc[l, "round_list"]
+        ax1.plot(range(1, len(rl) + 1), rl, color=color, marker="o", ms=3,
+                 label=f"{l} (p = {p_label(rows.loc[l, 'p'])})")
+        if l in rnd.index:   # the same launch on random keys, for contrast
+            rr = rnd.loc[l, "round_list"]
+            ax1.plot(range(1, len(rr) + 1), rr, color=color, ls="--", lw=1.2)
+    ceil, probe_n = gpu_copy_ceiling(bw, n)
+    floor = 16 * n / (ceil * 1e9) * 1e3
+    ref_line(ax1, floor, f"copy-bandwidth floor: 16 bytes x n at {ceil:.0f} GB/s ({floor:.2f} ms)", 1)
+    ax1.set_xlabel("merge round (sequences of 2^(round-1) chunks merged in pairs)")
+    ax1.set_ylabel("round time, V + merge (ms)")
+    ax1.set_ylim(bottom=0)
+    ax1.set_title("Each round reads and writes all n keys (dashed: random keys)", loc="left")
+    ax1.legend(loc="lower right", fontsize=8, ncol=2)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_sort_rounds.png"))
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge"])
-    ap.add_argument("--dir", help="CSV folder (default results/omp_scaling or results/gpu_merge)")
+    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort"])
+    ap.add_argument("--dir", help="CSV folder (default results/<plot name with _>)")
     ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
                     help="CPU baselines for gpu-merge")
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "img"))
@@ -407,6 +568,12 @@ def main():
         plot_gbps(df, args.out)
         plot_sizes(df, args.out)
         names = ("omp_merge_speedup", "omp_merge_gbps", "omp_merge_sizes")
+    elif args.plot == "gpu-sort":
+        gpu, rnd, seq = sort_rows(args.dir or os.path.join(ROOT, "results", "gpu_sort"))
+        bw = load(os.path.join(ROOT, "results", "gpu_merge"))
+        plot_sort_time(gpu, seq, args.out)
+        plot_sort_rounds(gpu, rnd, bw, args.out)
+        names = ("gpu_sort_time", "gpu_sort_rounds")
     else:
         gpu = load(args.dir or os.path.join(ROOT, "results", "gpu_merge"))
         omp = load(args.omp_dir)
