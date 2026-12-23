@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "compare_traces.h"
 #include "crew_merge_cuda.h"
 #include "crew_merge_omp.h"
 #include "gen.h"
@@ -53,25 +54,6 @@ static void make_lists(uint64_t *a, size_t r, uint64_t *b, size_t s, Pattern pat
     }
     seq_qsort(a, r);
     seq_qsort(b, s);
-}
-
-/* The GPU's trace equals the OpenMP one (V, Q, pivots), thread mapping aside. */
-static void compare_traces(const CrewTrace *g, const CrewTrace *o, const char *what)
-{
-    CHECK(g->p == o->p && g->copy == o->copy, "%s", what);
-    if (g->copy || o->copy)
-        return;
-    int p = g->p;
-    CHECK(g->ca == o->ca && g->cb == o->cb, "%s", what);
-    for (int i = 1; i <= p - 1; i++)
-        CHECK(g->pa[i] == o->pa[i] && g->pb[i] == o->pb[i], "%s i=%d", what, i);
-    for (int k = 1; k <= 2 * p - 2; k++)
-        CHECK(g->v[k].value == o->v[k].value && g->v[k].k == o->v[k].k
-                  && g->v[k].origin == o->v[k].origin,
-              "%s V[%d]", what, k);
-    for (int i = 1; i <= p + 1; i++)
-        CHECK(g->qx[i] == o->qx[i] && g->qy[i] == o->qy[i], "%s Q(%d) = (%zu, %zu), want (%zu, %zu)",
-              what, i, g->qx[i], g->qy[i], o->qx[i], o->qy[i]);
 }
 
 static void try_merge(size_t r, size_t s, Pattern pattern, Layout layout, uint64_t *seed)

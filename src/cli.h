@@ -22,6 +22,10 @@ int cli_parse_list(const char *s, int *out, int max);
  * Exits if the file has fewer. */
 uint64_t *cli_load(const char *path, size_t want, size_t *n);
 
+/* 1 if the meta.json next to the .u64 file at path says its values are
+ * float32 (the flights' ARR_DELAY), 0 if not or if there is no meta.json. */
+int cli_float_values(const char *path);
+
 /* Fills r's median/min/max from ms[0..r->reps), prints the result and, if csv
  * is not NULL, appends it as a row. */
 void cli_report(BenchResult *r, const double *ms, const char *csv);

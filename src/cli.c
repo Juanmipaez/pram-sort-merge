@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "io.h"
 
@@ -74,6 +75,23 @@ uint64_t *cli_load(const char *path, size_t want, size_t *n)
         *n = want;
     }
     return a;
+}
+
+int cli_float_values(const char *path)
+{
+    char meta[4096];
+    const char *slash = strrchr(path, '/');
+    int dir_len = slash ? (int)(slash - path + 1) : 0;
+    if (snprintf(meta, sizeof meta, "%.*smeta.json", dir_len, path) >= (int)sizeof meta)
+        return 0;
+    FILE *f = fopen(meta, "r");
+    if (!f)
+        return 0;
+    char text[8192];
+    size_t len = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[len] = '\0';
+    return strstr(text, "\"value_type\": \"float32\"") != NULL;
 }
 
 void cli_report(BenchResult *r, const double *ms, const char *csv)

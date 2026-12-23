@@ -18,11 +18,15 @@
  *                processor writes, as build/omp merge --trace does
  *
  *   build/cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]
- *                        [--csv PATH | --no-csv]
+ *                        [--csv PATH | --no-csv] [--trace]
  *        CREW SORT on the GPU, one PRAM processor per CUDA thread, on the
  *        first N keys of FILE (all by default). --launch, --n and --reps as
  *        for merge; rows go to results/gpu_sort.csv by default, with the
- *        local sort and each merge round timed separately.
+ *        local sort and each merge round timed separately. --trace (at most
+ *        TRACE_MAX keys, one launch): run once, untimed, and print each
+ *        processor's chunk and every merge of every round (pivots, V, Q(i)
+ *        and segments). Values print as floats if the meta.json next to FILE
+ *        says float32 (the flights).
  *
  *   build/cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]
  *        Device-memory bandwidth (read, write and copy kernels, device to
@@ -74,7 +78,7 @@ static void usage(void)
             "usage: cuda merge A B [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
             "                      [--csv PATH | --no-csv] [--trace]\n"
             "       cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
-            "                      [--csv PATH | --no-csv]\n"
+            "                      [--csv PATH | --no-csv] [--trace]\n"
             "       cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]\n");
     exit(2);
 }
@@ -111,7 +115,7 @@ typedef enum { CMD_MERGE, CMD_SORT, CMD_BANDWIDTH } Command;
 
 static void parse_options(int argc, char **argv, Options *o, Command cmd)
 {
-    const int merge = cmd == CMD_MERGE, launches = cmd != CMD_BANDWIDTH;
+    const int launches = cmd != CMD_BANDWIDTH;
     memset(o, 0, sizeof *o);
     o->blocks[0] = 32;
     o->threads[0] = 128;
@@ -123,7 +127,7 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
     for (; i < argc && strncmp(argv[i], "--", 2) == 0; i++) {
         if (strcmp(argv[i], "--no-csv") == 0)
             o->csv = NULL;
-        else if (merge && strcmp(argv[i], "--trace") == 0)
+        else if (launches && strcmp(argv[i], "--trace") == 0)
             o->trace = 1;
         else if (i + 1 >= argc)
             usage();
@@ -288,6 +292,27 @@ static int run_sort(const char *path, const Options *o)
 
     char gpu[256], cuda[256];
     gpu_describe(gpu, sizeof gpu, cuda, sizeof cuda);
+
+    if (o->trace) {
+        if (n > TRACE_MAX) {
+            fprintf(stderr, "--trace is for small inputs (at most %d keys; use --n)\n",
+                    TRACE_MAX);
+            exit(2);
+        }
+        CrewSortTrace t;
+        crew_sort_cuda_sort(g, in, out, o->blocks[0], o->threads[0], NULL, &t);
+        printf("%s (%s)\n", gpu, cuda);
+        crew_sort_trace_print(&t, cli_float_values(path));
+        crew_sort_trace_free(&t);
+        int ok = check_sorted(out, n) && check_hash(out, n) == want;
+        printf("\ncheck: %s\n", ok ? "sorted, same count and hash as the input"
+                                    : "FAILED, not sorted or not a permutation of the input");
+        crew_sort_cuda_destroy(g);
+        gpu_host_free(in);
+        gpu_host_free(out);
+        return ok;
+    }
+
     int all_ok = 1;
     static double h2d[MAX_REPS], local[MAX_REPS], vk[MAX_REPS], mk[MAX_REPS], d2h[MAX_REPS],
                   kern[MAX_REPS], total[MAX_REPS], round[CREW_SORT_MAX_ROUNDS][MAX_REPS];
@@ -299,7 +324,7 @@ static int run_sort(const char *path, const Options *o)
         for (int rep = -1; rep < o->reps; rep++) {   /* rep -1 is the warm-up */
             memset(out, 0, n * sizeof *out);
             CrewSortCudaTimes t;
-            crew_sort_cuda_sort(g, in, out, blocks, threads, &t);
+            crew_sort_cuda_sort(g, in, out, blocks, threads, &t, NULL);
             ok &= check_sorted(out, n) && check_hash(out, n) == want;
             if (rep >= 0) {
                 h2d[rep] = t.h2d_ms;

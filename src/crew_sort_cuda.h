@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "crew_sort_trace.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,10 +51,13 @@ void crew_sort_cuda_destroy(CrewSortCuda *g);
  * partner is copied unchanged.
  *
  * Requires all keys to be distinct (see docs/keys.md); n is at most 2^32.
- * times may be NULL. Exits on a CUDA error or if p is outside
- * 1..CREW_SORT_MAX_P or threads outside 1..1024. */
+ * times and trace may be NULL. If trace is not NULL it is filled in (see
+ * crew_sort_trace.h; release it with crew_sort_trace_free), and the copies
+ * that takes after every kernel fall inside the timed phases. Exits on a CUDA
+ * error or if p is outside 1..CREW_SORT_MAX_P or threads outside 1..1024. */
 void crew_sort_cuda_sort(CrewSortCuda *g, const uint64_t *in, uint64_t *out,
-                         int blocks, int threads, CrewSortCudaTimes *times);
+                         int blocks, int threads, CrewSortCudaTimes *times,
+                         CrewSortTrace *trace);
 
 #ifdef __cplusplus
 }
