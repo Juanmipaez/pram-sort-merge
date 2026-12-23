@@ -17,6 +17,13 @@
  *                and print the pivots, V, each Q(i) and the segment of C each
  *                processor writes, as build/omp merge --trace does
  *
+ *   build/cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]
+ *                        [--csv PATH | --no-csv]
+ *        CREW SORT on the GPU, one PRAM processor per CUDA thread, on the
+ *        first N keys of FILE (all by default). --launch, --n and --reps as
+ *        for merge; rows go to results/gpu_sort.csv by default, with the
+ *        local sort and each merge round timed separately.
+ *
  *   build/cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]
  *        Device-memory bandwidth (read, write and copy kernels, device to
  *        device cudaMemcpy) and PCIe bandwidth (host to device and back, from
@@ -28,8 +35,9 @@
  * memory. Loading, sorting and the reference merge are never timed. For each
  * launch, the timed runs follow at least WARMUP_S seconds of warm-up runs.
  *
- * Every run, the warm-up included, must equal SEQUENTIAL MERGE position by
- * position. The exit status is non-zero if any run differs.
+ * Every run, the warm-up included, is checked: a merge must equal SEQUENTIAL
+ * MERGE position by position; a sort must give non-decreasing keys with the
+ * input's count and hash. The exit status is non-zero if any run fails.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +48,7 @@
 #include "check.h"
 #include "cli.h"
 #include "crew_merge_cuda.h"
+#include "crew_sort_cuda.h"
 #include "gpu.h"
 #include "seq_merge.h"
 #include "seq_sort.h"
@@ -53,7 +62,7 @@
 typedef struct {
     int blocks[MAX_LAUNCHES], threads[MAX_LAUNCHES];
     int n_launches;
-    size_t n;          /* SIZE_MAX: all keys (merge) or BW_DEFAULT_N (bandwidth) */
+    size_t n;          /* SIZE_MAX: all keys (merge, sort) or BW_DEFAULT_N (bandwidth) */
     int reps;
     const char *csv;   /* NULL: no row */
     int trace;
@@ -64,6 +73,8 @@ static void usage(void)
     fprintf(stderr,
             "usage: cuda merge A B [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
             "                      [--csv PATH | --no-csv] [--trace]\n"
+            "       cuda sort FILE [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
+            "                      [--csv PATH | --no-csv]\n"
             "       cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]\n");
     exit(2);
 }
@@ -96,15 +107,18 @@ static void parse_launches(const char *s, Options *o)
     exit(2);
 }
 
-static void parse_options(int argc, char **argv, Options *o, int merge)
+typedef enum { CMD_MERGE, CMD_SORT, CMD_BANDWIDTH } Command;
+
+static void parse_options(int argc, char **argv, Options *o, Command cmd)
 {
+    const int merge = cmd == CMD_MERGE, launches = cmd != CMD_BANDWIDTH;
     memset(o, 0, sizeof *o);
     o->blocks[0] = 32;
     o->threads[0] = 128;
     o->n_launches = 1;
     o->n = SIZE_MAX;
     o->reps = 5;
-    o->csv = "results/gpu.csv";
+    o->csv = cmd == CMD_SORT ? "results/gpu_sort.csv" : "results/gpu.csv";
     int i = 0;
     for (; i < argc && strncmp(argv[i], "--", 2) == 0; i++) {
         if (strcmp(argv[i], "--no-csv") == 0)
@@ -113,7 +127,7 @@ static void parse_options(int argc, char **argv, Options *o, int merge)
             o->trace = 1;
         else if (i + 1 >= argc)
             usage();
-        else if (merge && strcmp(argv[i], "--launch") == 0)
+        else if (launches && strcmp(argv[i], "--launch") == 0)
             parse_launches(argv[++i], o);
         else if (strcmp(argv[i], "--n") == 0)
             o->n = cli_parse_count(argv[++i]);
@@ -258,6 +272,92 @@ static int run_merge(const char *path_a, const char *path_b, const Options *o)
     return all_ok;
 }
 
+static int run_sort(const char *path, const Options *o)
+{
+    if (!gpu_available()) {
+        fprintf(stderr, "no CUDA device\n");
+        exit(EXIT_FAILURE);
+    }
+    size_t n;
+    uint64_t *keys = cli_load(path, o->n, &n);
+    const uint64_t want = check_hash(keys, n);
+    uint64_t *in = gpu_host_alloc(n * sizeof *in), *out = gpu_host_alloc(n * sizeof *out);
+    memcpy(in, keys, n * sizeof *in);
+    free(keys);
+    CrewSortCuda *g = crew_sort_cuda_create(n);
+
+    char gpu[256], cuda[256];
+    gpu_describe(gpu, sizeof gpu, cuda, sizeof cuda);
+    int all_ok = 1;
+    static double h2d[MAX_REPS], local[MAX_REPS], vk[MAX_REPS], mk[MAX_REPS], d2h[MAX_REPS],
+                  kern[MAX_REPS], total[MAX_REPS], round[CREW_SORT_MAX_ROUNDS][MAX_REPS];
+    for (int k = 0; k < o->n_launches; k++) {
+        const int blocks = o->blocks[k], threads = o->threads[k], p = blocks * threads;
+        const int rounds = crew_sort_rounds(p);
+        int ok = 1;
+        double warm_start = bench_now();
+        for (int rep = -1; rep < o->reps; rep++) {   /* rep -1 is the warm-up */
+            memset(out, 0, n * sizeof *out);
+            CrewSortCudaTimes t;
+            crew_sort_cuda_sort(g, in, out, blocks, threads, &t);
+            ok &= check_sorted(out, n) && check_hash(out, n) == want;
+            if (rep >= 0) {
+                h2d[rep] = t.h2d_ms;
+                local[rep] = t.local_ms;
+                vk[rep] = mk[rep] = 0;
+                for (int u = 0; u < rounds; u++) {
+                    vk[rep] += t.v_ms[u];
+                    mk[rep] += t.merge_ms[u];
+                    round[u][rep] = (double)t.v_ms[u] + t.merge_ms[u];
+                }
+                d2h[rep] = t.d2h_ms;
+                kern[rep] = t.kernel_ms;
+                total[rep] = t.total_ms;
+            } else if (bench_now() - warm_start < WARMUP_S) {
+                rep--;                               /* warm up again */
+            }
+        }
+
+        double round_ms[CREW_SORT_MAX_ROUNDS];
+        GpuSortResult res = { .implementation = "cuda", .variant = "crew-sort",
+                              .dataset = path, .n = n, .blocks = blocks,
+                              .threads_per_block = threads, .chunk = (n + p - 1) / p,
+                              .rounds = rounds, .reps = o->reps, .round_ms = round_ms,
+                              .check_ok = ok, .gpu = gpu, .cuda = cuda };
+        stats3(h2d, o->reps, &res.h2d_ms, NULL, NULL);
+        stats3(local, o->reps, &res.local_ms, NULL, NULL);
+        stats3(vk, o->reps, &res.v_ms, NULL, NULL);
+        stats3(mk, o->reps, &res.merge_ms, NULL, NULL);
+        stats3(d2h, o->reps, &res.d2h_ms, NULL, NULL);
+        stats3(kern, o->reps, &res.kernel_ms, &res.kernel_min_ms, &res.kernel_max_ms);
+        stats3(total, o->reps, &res.total_ms, &res.total_min_ms, &res.total_max_ms);
+        for (int u = 0; u < rounds; u++)
+            stats3(round[u], o->reps, &round_ms[u], NULL, NULL);
+
+        printf("cuda crew-sort  %s  n=%zu  %dx%d (p=%d, %zu keys each, %d rounds)\n", path, n,
+               blocks, threads, p, res.chunk, rounds);
+        print_times("kernels:", kern, o->reps);
+        print_times("total:", total, o->reps);
+        printf("  median: kernels %.3f ms (local sort %.3f + V %.3f + merges %.3f);"
+               " h2d %.3f, d2h %.3f, total %.3f ms  check: %s\n",
+               res.kernel_ms, res.local_ms, res.v_ms, res.merge_ms, res.h2d_ms, res.d2h_ms,
+               res.total_ms, ok ? "ok" : "FAILED");
+        if (rounds > 0) {
+            printf("  rounds:");
+            for (int u = 0; u < rounds; u++)
+                printf(" %.3f", round_ms[u]);
+            printf(" ms\n");
+        }
+        if (o->csv)
+            bench_append_gpu_sort_csv(o->csv, &res);
+        all_ok &= ok;
+    }
+    crew_sort_cuda_destroy(g);
+    gpu_host_free(in);
+    gpu_host_free(out);
+    return all_ok;
+}
+
 static void run_bandwidth(const Options *o)
 {
     if (!gpu_available()) {
@@ -303,11 +403,15 @@ int main(int argc, char **argv)
 {
     Options o;
     if (argc >= 4 && strcmp(argv[1], "merge") == 0) {
-        parse_options(argc - 4, argv + 4, &o, 1);
+        parse_options(argc - 4, argv + 4, &o, CMD_MERGE);
         return run_merge(argv[2], argv[3], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc >= 3 && strcmp(argv[1], "sort") == 0) {
+        parse_options(argc - 3, argv + 3, &o, CMD_SORT);
+        return run_sort(argv[2], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc >= 2 && strcmp(argv[1], "bandwidth") == 0) {
-        parse_options(argc - 2, argv + 2, &o, 0);
+        parse_options(argc - 2, argv + 2, &o, CMD_BANDWIDTH);
         run_bandwidth(&o);
         return EXIT_SUCCESS;
     }

@@ -1,20 +1,10 @@
 /* CREW MERGE on the GPU, following the spec in CLAUDE.md step by step.
  *
  * Processor i (1-based) is the CUDA thread with global index i - 1. Two
- * kernels, and the boundary between them is the only barrier:
- *
- *   kernel 1 (pivots + V): processor i < p reads its pivots a'_i and b'_i and
- *            places both in V by binary search over the other list's pivots.
- *            Steps 1 and 2 need no barrier in between, because the pivots are
- *            elements of A and B at known positions: the search reads
- *            b'_j = b[min(j ceil(s/p), s)] straight from B.
- *   kernel 2 (Q + merge): processor i computes Q(i) from V[2i-2] and merges
- *            sequentially until both next keys are >= V[2i]. That stop point
- *            is Q(i+1) (see crew_merge_omp.c), which processor i computes from
- *            V[2i] itself: a concurrent read of V, no barrier needed.
- *
- * As in crew_merge_omp.c, the small arrays (V, Q) are indexed from 1 so the
- * code reads like the notes, and position x of A is a[x - 1].
+ * kernels, and the boundary between them is the only barrier: kernel 1 places
+ * the pivots in V (steps 1 and 2), kernel 2 computes each Q(i) and merges
+ * (step 3). What each processor does is in crew_merge_dev.cuh, which
+ * crew_sort_cuda.cu shares.
  */
 #include "crew_merge_cuda.h"
 
@@ -22,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crew_merge_dev.cuh"
 #include "gpu.h"
 
 struct CrewCuda {
@@ -43,131 +34,25 @@ static void *xmalloc(size_t size)
     return p;
 }
 
-/* Position (1-based) of the j-th pivot of a list of len keys split into
- * chunks of `chunk`: j ceil(len/p), clamped to len. */
-__host__ __device__ static size_t pivot_pos(int j, size_t chunk, size_t len)
-{
-    size_t x = (size_t)j * chunk;
-    return x < len ? x : len;
-}
-
-/* Smallest 1-based j with x < s[j-1], or n + 1 if there is none. */
-__device__ static size_t first_above(const uint64_t *s, size_t n, uint64_t x)
-{
-    size_t lo = 0, hi = n;      /* the answer, minus 1, lies in [lo, hi] */
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (x < s[mid])
-            hi = mid;
-        else
-            lo = mid + 1;
-    }
-    return lo + 1;
-}
-
-/* The same over the pivots of a list: smallest j in 1..p-1 with x below the
- * j-th pivot, or p if there is none. */
-__device__ static int first_above_pivot(const uint64_t *list, size_t len, size_t chunk, int p,
-                                        uint64_t x)
-{
-    int lo = 0, hi = p - 1;
-    while (lo < hi) {
-        int mid = lo + (hi - lo) / 2;
-        if (x < list[pivot_pos(mid + 1, chunk, len) - 1])
-            hi = mid;
-        else
-            lo = mid + 1;
-    }
-    return lo + 1;
-}
-
-/* Steps 1 and 2. a'_i has i-1 pivots of A' and j-1 of B' before it, where j
- * is the smallest index with a'_i < b'_j (j = p if there is none), so it goes
- * to V[i+j-1]; symmetrically for b'_i. */
+/* Steps 1 and 2: processor i < p places its pivots in V. */
 __global__ static void pivots_kernel(const uint64_t *a, size_t r, const uint64_t *b, size_t s,
-                                     int p, size_t ca, size_t cb, CrewTriple *v)
+                                     int p, CrewTriple *v)
 {
     int i = (int)(blockIdx.x * blockDim.x + threadIdx.x) + 1;
-    if (i > p - 1)
-        return;
-    uint64_t ap = a[pivot_pos(i, ca, r) - 1], bp = b[pivot_pos(i, cb, s) - 1];
-    CrewTriple ta = { ap, i, 'A' }, tb = { bp, i, 'B' };
-    v[i + first_above_pivot(b, s, cb, p, ap) - 1] = ta;
-    v[i + first_above_pivot(a, r, ca, p, bp) - 1] = tb;
+    if (i <= p - 1)
+        crew_place_pivots(a, r, b, s, p, i, v);
 }
 
-/* Q(i) = (x, y): Q(1) = (1, 1), Q(p+1) = (r+1, s+1), and otherwise where
- * V[2i-2] splits A and B. The pivot's own list starts at the pivot; the other
- * list starts at its first element above the pivot. */
-__device__ static void q_of(int i, int p, const CrewTriple *v, const uint64_t *a, size_t r,
-                            const uint64_t *b, size_t s, size_t ca, size_t cb,
-                            size_t *x, size_t *y)
-{
-    if (i == 1) {
-        *x = *y = 1;
-    } else if (i == p + 1) {
-        *x = r + 1;
-        *y = s + 1;
-    } else {
-        CrewTriple t = v[2 * i - 2];
-        if (t.origin == 'A') {
-            *x = pivot_pos(t.k, ca, r);
-            *y = first_above(b, s, t.value);
-        } else {
-            *x = first_above(a, r, t.value);
-            *y = pivot_pos(t.k, cb, s);
-        }
-    }
-}
-
-/* SEQUENTIAL MERGE of a[0..na) and b[0..nb) into c, ties to A. */
-__device__ static void seq_merge_dev(const uint64_t *__restrict__ a, size_t na,
-                                     const uint64_t *__restrict__ b, size_t nb,
-                                     uint64_t *__restrict__ c)
-{
-    size_t i = 0, j = 0, k = 0;
-    while (i < na && j < nb) {
-        uint64_t x = a[i], y = b[j];
-        int take_b = y < x;
-        c[k++] = take_b ? y : x;
-        i += !take_b;
-        j += take_b;
-    }
-    while (i < na)
-        c[k++] = a[i++];
-    while (j < nb)
-        c[k++] = b[j++];
-}
-
-/* Step 3. Writes Q(i) to qx, qy if they are not NULL (for the trace). */
+/* Step 3 (or, with A or B empty, the copy). Writes Q(i) to qx, qy if they are
+ * not NULL (for the trace). */
 __global__ static void merge_kernel(const uint64_t *__restrict__ a, size_t r,
                                     const uint64_t *__restrict__ b, size_t s,
-                                    uint64_t *__restrict__ c, int p, size_t ca, size_t cb,
-                                    const CrewTriple *v, size_t *qx, size_t *qy)
+                                    uint64_t *__restrict__ c, int p, const CrewTriple *v,
+                                    size_t *qx, size_t *qy)
 {
     int i = (int)(blockIdx.x * blockDim.x + threadIdx.x) + 1;
-    if (i > p)
-        return;
-    size_t x0, y0, x1, y1;
-    q_of(i, p, v, a, r, b, s, ca, cb, &x0, &y0);
-    q_of(i + 1, p, v, a, r, b, s, ca, cb, &x1, &y1);
-    if (qx) {
-        qx[i] = x0;
-        qy[i] = y0;
-    }
-    seq_merge_dev(a + x0 - 1, x1 - x0, b + y0 - 1, y1 - y0, c + x0 + y0 - 2);
-}
-
-/* A or B empty: C is a copy of the other list, split into p chunks. */
-__global__ static void copy_kernel(const uint64_t *from, size_t n, uint64_t *c, int p)
-{
-    int i = (int)(blockIdx.x * blockDim.x + threadIdx.x) + 1;
-    if (i > p)
-        return;
-    size_t chunk = (n + (size_t)p - 1) / (size_t)p;
-    size_t lo = (size_t)(i - 1) * chunk, hi = lo + chunk;
-    for (size_t k = lo; k < hi && k < n; k++)
-        c[k] = from[k];
+    if (i <= p)
+        crew_merge_segment(a, r, b, s, c, p, i, v, qx, qy);
 }
 
 CrewCuda *crew_cuda_create(size_t r, size_t s)
@@ -209,8 +94,7 @@ void crew_cuda_merge(CrewCuda *g, const uint64_t *a, const uint64_t *b, uint64_t
     }
     const int p = blocks * threads;
     const int copy = r == 0 || s == 0;
-    const size_t ca = (r + (size_t)p - 1) / (size_t)p;     /* ceil(r/p) */
-    const size_t cb = (s + (size_t)p - 1) / (size_t)p;     /* ceil(s/p) */
+    const size_t ca = crew_chunk(r, p), cb = crew_chunk(s, p);
 
     /* Untimed setup: room for V and Q. */
     if (p > g->p_cap) {
@@ -229,13 +113,10 @@ void crew_cuda_merge(CrewCuda *g, const uint64_t *a, const uint64_t *b, uint64_t
     GPU_CHECK(cudaMemcpy(g->b, b, s * sizeof *b, cudaMemcpyHostToDevice));
     GPU_CHECK(cudaEventRecord(g->ev[1]));
     if (!copy && p > 1)
-        pivots_kernel<<<blocks, threads>>>(g->a, r, g->b, s, p, ca, cb, g->v);
+        pivots_kernel<<<blocks, threads>>>(g->a, r, g->b, s, p, g->v);
     GPU_CHECK(cudaGetLastError());
     GPU_CHECK(cudaEventRecord(g->ev[2]));
-    if (copy)
-        copy_kernel<<<blocks, threads>>>(r ? g->a : g->b, n, g->c, p);
-    else
-        merge_kernel<<<blocks, threads>>>(g->a, r, g->b, s, g->c, p, ca, cb, g->v, qx, qy);
+    merge_kernel<<<blocks, threads>>>(g->a, r, g->b, s, g->c, p, g->v, qx, qy);
     GPU_CHECK(cudaGetLastError());
     GPU_CHECK(cudaEventRecord(g->ev[3]));
     GPU_CHECK(cudaMemcpy(c, g->c, n * sizeof *c, cudaMemcpyDeviceToHost));
@@ -270,8 +151,8 @@ void crew_cuda_merge(CrewCuda *g, const uint64_t *a, const uint64_t *b, uint64_t
     trace->pa = (size_t *)xmalloc((size_t)p * sizeof *trace->pa);
     trace->pb = (size_t *)xmalloc((size_t)p * sizeof *trace->pb);
     for (int i = 1; i <= p - 1; i++) {
-        trace->pa[i] = pivot_pos(i, ca, r);
-        trace->pb[i] = pivot_pos(i, cb, s);
+        trace->pa[i] = crew_pivot_pos(i, ca, r);
+        trace->pb[i] = crew_pivot_pos(i, cb, s);
     }
     trace->v = (CrewTriple *)xmalloc((size_t)(2 * p - 1) * sizeof *trace->v);
     GPU_CHECK(cudaMemcpy(trace->v + 1, g->v + 1, (size_t)(2 * p - 2) * sizeof *trace->v,

@@ -14,6 +14,13 @@
 #define GPU_HEADER "date,implementation,variant,dataset,n,blocks,threads_per_block,p,reps," \
                    "h2d_ms,v_ms,merge_ms,d2h_ms,kernel_ms,kernel_min_ms,kernel_max_ms," \
                    "total_ms,total_min_ms,total_max_ms,gbps,check,gpu,cuda,cpu,compiler"
+#define GPU_SORT_HEADER "date,implementation,variant,dataset,n,blocks,threads_per_block,p," \
+                        "chunk,rounds,reps,h2d_ms,local_sort_ms,v_ms,merge_ms,d2h_ms," \
+                        "kernel_ms,kernel_min_ms,kernel_max_ms,total_ms,total_min_ms," \
+                        "total_max_ms,round_ms,check,gpu,cuda,cpu,compiler"
+
+/* Room for the round_ms column: up to 24 rounds of "12345.678;". */
+#define CSV_ROUNDS_LEN 512
 
 #if defined(__clang__)
 #define COMPILER "clang " __clang_version__
@@ -246,6 +253,42 @@ void bench_append_gpu_csv(const char *path, const GpuBenchResult *r)
     put_ms(f, r->total_min_ms, 0);
     put_ms(f, r->total_max_ms, 0);
     put_ms(f, r->gbps, 0);
+    put_field(f, r->check_ok ? "ok" : "FAIL", 0);
+    put_field(f, r->gpu, 0);
+    put_field(f, r->cuda, 0);
+    put_field(f, cpu, 0);
+    put_field(f, COMPILER, 1);
+    fclose(f);
+}
+
+void bench_append_gpu_sort_csv(const char *path, const GpuSortResult *r)
+{
+    FILE *f = open_csv(path, GPU_SORT_HEADER);
+    char cpu[256], rounds[CSV_ROUNDS_LEN] = "";
+    cpu_model(cpu, sizeof cpu);
+    size_t len = 0;
+    for (int u = 0; u < r->rounds && len < sizeof rounds; u++)
+        len += (size_t)snprintf(rounds + len, sizeof rounds - len, "%s%.3f", u ? ";" : "",
+                                r->round_ms[u]);
+
+    put_date(f);
+    put_field(f, r->implementation, 0);
+    put_field(f, r->variant, 0);
+    put_field(f, r->dataset, 0);
+    fprintf(f, "%zu,%d,%d,%lld,%zu,%d,%d,", r->n, r->blocks, r->threads_per_block,
+            (long long)r->blocks * r->threads_per_block, r->chunk, r->rounds, r->reps);
+    put_ms(f, r->h2d_ms, 0);
+    put_ms(f, r->local_ms, 0);
+    put_ms(f, r->v_ms, 0);
+    put_ms(f, r->merge_ms, 0);
+    put_ms(f, r->d2h_ms, 0);
+    put_ms(f, r->kernel_ms, 0);
+    put_ms(f, r->kernel_min_ms, 0);
+    put_ms(f, r->kernel_max_ms, 0);
+    put_ms(f, r->total_ms, 0);
+    put_ms(f, r->total_min_ms, 0);
+    put_ms(f, r->total_max_ms, 0);
+    put_field(f, rounds, 0);
     put_field(f, r->check_ok ? "ok" : "FAIL", 0);
     put_field(f, r->gpu, 0);
     put_field(f, r->cuda, 0);
