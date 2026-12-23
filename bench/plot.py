@@ -3,6 +3,7 @@
     .venv/bin/python bench/plot.py omp-scaling [--dir results/omp_scaling] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-merge [--dir results/gpu_merge] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-sort [--dir results/gpu_sort] [--out docs/img]
+    .venv/bin/python bench/plot.py omp-sort [--dir results/omp_sort] [--out docs/img]
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
   omp_merge_speedup.png  CREW MERGE speedup over SEQUENTIAL MERGE vs threads
@@ -27,6 +28,13 @@ from results/gpu_merge/bandwidth.csv):
   gpu_sort_rounds.png  per-round breakdown at a few launches: stacked phases,
                        and each round's time against the copy-bandwidth floor
                        (dashed: the same launches on random keys)
+
+omp-sort (ROADMAP M7, data from bench/sweep_omp_sort.sh, the CPU copy ceiling
+from results/omp_scaling):
+  omp_sort_speedup.png  speedup over SEQUENTIAL QUICKSORT vs threads: all flights
+                        by thread placement, and by input size (+ random keys)
+  omp_sort_phases.png   local QUICKSORT vs merge rounds vs threads, and each
+                        round's time against the copy-bandwidth floor
 """
 import argparse
 import glob
@@ -301,10 +309,10 @@ def gpu_copy_ceiling(gpu, n):
     return bw[bw["n"] == best]["gbps"].max(), best
 
 
-def ref_line(ax, y, text, x):
+def ref_line(ax, y, text, x, below=False):
     ax.axhline(y, color=CEILING, lw=1.2, ls="--", zorder=0)
-    ax.annotate(text, (x, y), xytext=(0, 4), textcoords="offset points", fontsize=8,
-                color=TEXT2)
+    ax.annotate(text, (x, y), xytext=(0, -4 if below else 4), textcoords="offset points",
+                va="top" if below else "baseline", fontsize=8, color=TEXT2)
 
 
 def plot_gpu_time(gpu, omp, out):
@@ -552,9 +560,150 @@ def plot_sort_rounds(gpu, rnd, bw, out):
     plt.close(fig)
 
 
+# --- omp-sort --------------------------------------------------------------
+
+THREAD_TICKS = [1, 4, 8, 12, 16, 20, 24, 32, 48]
+
+
+def omp_sort_rows(folder):
+    """(OpenMP CREW SORT rows, sequential rows), each with a "flights" column."""
+    df = load(folder)
+    df["flights"] = df["dataset"].str.contains("flights")
+    omp = df[df["implementation"] == "omp"].copy()
+    seq = df[df["implementation"] == "seq"]
+    if omp.empty or seq.empty:
+        raise SystemExit(f"need omp rows and seq rows in {folder}")
+    omp["rounds_ms"] = omp["v_ms"] + omp["merge_ms"]
+    omp["round_list"] = omp["round_ms"].map(
+        lambda s: [float(x) for x in str(s).split(";") if x not in ("", "nan")])
+    return omp, seq
+
+
+def seq_sort_at(seq, variant, n, flights=True):
+    return seq_sort(seq[seq["flights"] == flights], variant, n)
+
+
+def thread_axis(ax):
+    ax.set_xticks(THREAD_TICKS)
+    ax.set_xlim(0, 50)
+
+
+def plot_omp_sort_speedup(omp, seq, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
+    flights = omp[omp["flights"] & (omp["variant"] == "crew-sort-branchy")]
+    n = flights["n"].max()
+    qs = seq_sort_at(seq, "quicksort", n)
+    full = flights[flights["n"] == n]
+    for cfg, (label, color, marker) in CONFIGS.items():
+        r = full[full["config"] == cfg].sort_values("threads")
+        if not r.empty:
+            ax0.plot(r["threads"], qs / r["median_ms"], color=color, marker=marker, ms=4,
+                     label=label)
+    best = full.loc[full["median_ms"].idxmin()]
+    ax0.annotate(f"{qs / best['median_ms']:.1f}x, {best['median_ms']:.0f} ms\n"
+                 f"({best['config']}, {best['threads']} threads)",
+                 (best["threads"], qs / best["median_ms"]), xytext=(10, 12),
+                 textcoords="offset points", ha="left", va="bottom", fontsize=8, color=TEXT)
+    for v, (label, color, ls, _) in SEQ_SORTS.items():
+        if v == "quicksort":
+            continue
+        y = qs / seq_sort_at(seq, v, n)
+        above = v == "mergesort"   # the faster one on top, qsort's label under its line
+        ax0.axhline(y, color=color, ls=ls, lw=1.2, zorder=0)
+        ax0.annotate(label, (49, y), xytext=(0, 3 if above else -3), textcoords="offset points",
+                     ha="right", va="baseline" if above else "top", fontsize=8, color=TEXT2)
+    core_guides(ax0)
+    thread_axis(ax0)
+    ax0.set_title(f"All flights, n = {size_label(n)}, by thread placement", loc="left")
+    ax0.set_xlabel("threads (PRAM processors)")
+    ax0.set_ylabel("speedup over SEQUENTIAL QUICKSORT (1 P-core)")
+    ax0.legend(loc="lower right", bbox_to_anchor=(1, 0.1), fontsize=8)
+
+    runs = omp[omp["config"].isin([SIZES_CONFIG, "sizes"]) & omp["flights"]
+               & (omp["variant"] == "crew-sort-branchy")]
+    sizes = sorted(runs["n"].unique())
+    ramp = ["#9dc8f7", "#519ced", "#2370cd", "#1757ac", "#0e3d7e"]   # blue, light -> dark
+    for m, color in zip(sizes, ramp[-len(sizes):]):
+        r = runs[runs["n"] == m].sort_values("threads")
+        ax1.plot(r["threads"], seq_sort_at(seq, "quicksort", m) / r["median_ms"], color=color,
+                 marker="o", ms=3, label=f"flights, n = {size_label(m)}")
+    rnd = omp[~omp["flights"] & (omp["variant"] == "crew-sort-branchy")].sort_values("threads")
+    if not rnd.empty:
+        m = rnd["n"].max()
+        ax1.plot(rnd["threads"], seq_sort_at(seq, "quicksort", m, False) / rnd["median_ms"],
+                 color="#f47230", ls="--", marker="s", ms=3,
+                 label=f"random keys, n = {size_label(m)}")
+    core_guides(ax1)
+    thread_axis(ax1)
+    ax1.set_title("By input size (close, OMP_WAIT_POLICY=active)", loc="left")
+    ax1.set_xlabel("threads")
+    handles, labels = ax1.get_legend_handles_labels()
+    ax1.legend(handles[::-1], labels[::-1], loc="lower right", fontsize=8)
+    ax0.set_ylim(bottom=0)
+    fig.suptitle("CREW SORT on 24 cores (OpenMP), flights by arrival delay",
+                 x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "omp_sort_speedup.png"))
+    plt.close(fig)
+
+
+OMP_ROUND_THREADS = [4, 8, 16, 24, 48]
+
+
+def plot_omp_sort_phases(omp, seq, bw, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(12, 4.8))
+    rows = omp[(omp["config"] == SIZES_CONFIG) & omp["flights"]
+               & (omp["variant"] == "crew-sort-branchy")]
+    n = rows["n"].max()
+    rows = rows[rows["n"] == n].sort_values("threads")
+    ax0.plot(rows["threads"], rows["median_ms"], color="#257de0", marker="o", ms=4,
+             label="CREW SORT, total")
+    ax0.plot(rows["threads"], rows["local_sort_ms"], color="#f2a600", marker="D", ms=4,
+             label="local QUICKSORT step")
+    r = rows[rows["rounds"] > 0]
+    ax0.plot(r["threads"], r["rounds_ms"], color="#00b894", marker="^", ms=4,
+             label="all merge rounds (pivots + merges)")
+    qs = seq_sort_at(seq, "quicksort", n)
+    ideal = rows[rows["threads"] <= ALL_CORES]
+    ax0.plot(ideal["threads"], qs / ideal["threads"], color=CEILING, ls=":", lw=1.5,
+             label="SEQUENTIAL QUICKSORT / threads")
+    ms = seq_sort_at(seq, "mergesort", n)
+    ax0.axhline(ms, color=SEQ_SORTS["mergesort"][1], ls="--", lw=1.2, zorder=0)
+    ax0.annotate(f"MERGESORT, 1 P-core ({ms / 1e3:.2f} s)", (49, ms), xytext=(0, 3),
+                 textcoords="offset points", ha="right", fontsize=8, color=TEXT2)
+    core_guides(ax0)
+    thread_axis(ax0)
+    ax0.set_yscale("log")
+    ax0.set_xlabel("threads (close, OMP_WAIT_POLICY=active)")
+    ax0.set_ylabel("median time (ms, log scale)")
+    ax0.set_title(f"Where the time goes, all flights (n = {size_label(n)})", loc="left")
+    ax0.legend(loc="upper right", bbox_to_anchor=(1, 0.84), fontsize=8)
+
+    by_p = rows.set_index("threads")
+    shown = [p for p in OMP_ROUND_THREADS if p in by_p.index]
+    ramp = ["#9dc8f7", "#519ced", "#2370cd", "#1757ac", "#0e3d7e"]   # blue, light -> dark
+    for p, color in zip(shown, ramp[-len(shown):]):
+        rl = by_p.loc[p, "round_list"]
+        ax1.plot(range(1, len(rl) + 1), rl, color=color, marker="o", ms=3,
+                 label=f"{p} threads")
+    ceil, probe_n = copy_ceiling(bw, n)
+    best = ceil["gbps"].max()
+    floor = 16 * n / (best * 1e9) * 1e3
+    ref_line(ax1, floor, f"copy-bandwidth floor: 16 bytes x n at {best:.0f} GB/s "
+             f"({floor:.1f} ms)", 1, below=True)
+    ax1.set_xlabel("merge round (sequences of 2^(round-1) chunks merged in pairs)")
+    ax1.set_ylabel("round time, pivots + merges (ms)")
+    ax1.set_ylim(bottom=0)
+    ax1.set_title("Each round reads and writes all n keys", loc="left")
+    ax1.legend(loc="lower right", fontsize=8, ncol=2)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "omp_sort_phases.png"))
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort"])
+    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "omp-sort"])
     ap.add_argument("--dir", help="CSV folder (default results/<plot name with _>)")
     ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
                     help="CPU baselines for gpu-merge")
@@ -574,6 +723,12 @@ def main():
         plot_sort_time(gpu, seq, args.out)
         plot_sort_rounds(gpu, rnd, bw, args.out)
         names = ("gpu_sort_time", "gpu_sort_rounds")
+    elif args.plot == "omp-sort":
+        omp, seq = omp_sort_rows(args.dir or os.path.join(ROOT, "results", "omp_sort"))
+        bw = load(args.omp_dir)
+        plot_omp_sort_speedup(omp, seq, args.out)
+        plot_omp_sort_phases(omp, seq, bw, args.out)
+        names = ("omp_sort_speedup", "omp_sort_phases")
     else:
         gpu = load(args.dir or os.path.join(ROOT, "results", "gpu_merge"))
         omp = load(args.omp_dir)

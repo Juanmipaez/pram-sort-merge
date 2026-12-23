@@ -1,0 +1,19 @@
+date,implementation,variant,dataset,n,threads,reps,median_ms,min_ms,max_ms,gbps,check,cpu,affinity,core_type,omp_places,omp_proc_bind,omp_wait_policy,compiler
+2026-12-23T13:43:58-0500,seq,quicksort,data/flights/keys.u64,1000000,1,5,58.325,58.259,58.444,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:44:00-0500,seq,quicksort,data/flights/keys.u64,4000000,1,5,256.101,255.634,256.529,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:44:05-0500,seq,quicksort,data/flights/keys.u64,10000000,1,5,682.895,682.734,683.388,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:44:16-0500,seq,quicksort,data/flights/keys.u64,25000000,1,5,1787.264,1785.968,1790.977,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:44:44-0500,seq,quicksort,data/flights/keys.u64,60435613,1,5,4511.524,4509.153,4514.113,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:12-0500,seq,quicksort,data/synthetic/random_a_100M.u64,60435613,1,5,4636.019,4630.572,4639.705,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:13-0500,seq,mergesort,data/flights/keys.u64,1000000,1,5,32.956,32.912,32.973,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:15-0500,seq,mergesort,data/flights/keys.u64,4000000,1,5,150.211,149.005,151.140,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:19-0500,seq,mergesort,data/flights/keys.u64,10000000,1,5,397.113,394.118,397.264,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:25-0500,seq,mergesort,data/flights/keys.u64,25000000,1,5,1029.904,1028.394,1032.055,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:41-0500,seq,mergesort,data/flights/keys.u64,60435613,1,5,2574.623,2568.641,2579.930,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:57-0500,seq,mergesort,data/synthetic/random_a_100M.u64,60435613,1,5,2560.768,2553.345,2562.081,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:45:59-0500,seq,qsort,data/flights/keys.u64,1000000,1,5,51.578,51.501,51.630,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:46:01-0500,seq,qsort,data/flights/keys.u64,4000000,1,5,220.895,220.584,220.983,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:46:05-0500,seq,qsort,data/flights/keys.u64,10000000,1,5,578.901,577.078,579.966,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:46:14-0500,seq,qsort,data/flights/keys.u64,25000000,1,5,1483.548,1481.730,1486.240,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:46:37-0500,seq,qsort,data/flights/keys.u64,60435613,1,5,3728.001,3726.198,3732.782,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
+2026-12-23T13:47:16-0500,seq,qsort,data/synthetic/random_a_100M.u64,60435613,1,5,6355.053,6352.965,6358.244,,ok,Intel(R) Core(TM) Ultra 9 275HX,2,P,,,,gcc 16.2.1 20261122
