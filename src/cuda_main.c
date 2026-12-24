@@ -35,6 +35,15 @@
  *        For block and shared, local_sort_ms includes the in-block rounds,
  *        whose round_ms entries are empty.
  *
+ *   build/cuda libsort FILE [--lib L[,L...]] [--n N] [--reps R]
+ *                           [--csv PATH | --no-csv]
+ *        Library GPU sorts on the same keys (baselines_gpu.h): thrust,
+ *        thrust-merge, cub-radix, cub-merge, or a list (default: all four).
+ *        One row each in results/gpu_sort.csv, variant = the library name,
+ *        blocks, threads, chunk and rounds 0, the library call in kernel_ms
+ *        (local_sort_ms, v_ms and merge_ms empty). Same warm-up, check and
+ *        medians as sort.
+ *
  *   build/cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]
  *        Device-memory bandwidth (read, write and copy kernels, device to
  *        device cudaMemcpy) and PCIe bandwidth (host to device and back, from
@@ -55,6 +64,7 @@
 #include <string.h>
 
 #include "bandwidth_gpu.h"
+#include "baselines_gpu.h"
 #include "bench.h"
 #include "check.h"
 #include "cli.h"
@@ -75,6 +85,8 @@ typedef struct {
     int n_launches;
     CrewSortVariant variants[CREW_SORT_N_VARIANTS];
     int n_variants;
+    GpuLibSortKind libs[GPU_LIB_N];
+    int n_libs;
     size_t n;          /* SIZE_MAX: all keys (merge, sort) or BW_DEFAULT_N (bandwidth) */
     int reps;
     const char *csv;   /* NULL: no row */
@@ -89,6 +101,9 @@ static void usage(void)
             "       cuda sort FILE [--launch BxT[,BxT...]] [--variant V[,V...]] [--n N]\n"
             "                      [--reps R] [--csv PATH | --no-csv] [--trace]\n"
             "                      (V: v0 net block shared shared-net)\n"
+            "       cuda libsort FILE [--lib L[,L...]] [--n N] [--reps R]\n"
+            "                      [--csv PATH | --no-csv]\n"
+            "                      (L: thrust thrust-merge cub-radix cub-merge)\n"
             "       cuda bandwidth [--n N] [--reps R] [--csv PATH | --no-csv]\n");
     exit(2);
 }
@@ -148,20 +163,50 @@ static void parse_variants(const char *s, Options *o)
     }
 }
 
-typedef enum { CMD_MERGE, CMD_SORT, CMD_BANDWIDTH } Command;
+/* "thrust,cub-radix" into o->libs. */
+static void parse_libs(const char *s, Options *o)
+{
+    o->n_libs = 0;
+    const char *p = s;
+    while (*p) {
+        size_t len = strcspn(p, ",");
+        int found = -1;
+        for (int v = 0; v < GPU_LIB_N; v++)
+            if (strlen(GPU_LIB_NAMES[v]) == len && strncmp(p, GPU_LIB_NAMES[v], len) == 0)
+                found = v;
+        if (found < 0 || o->n_libs == GPU_LIB_N) {
+            fprintf(stderr, "not a list of libraries (thrust thrust-merge cub-radix cub-merge): %s\n",
+                    s);
+            exit(2);
+        }
+        o->libs[o->n_libs++] = (GpuLibSortKind)found;
+        p += len;
+        if (*p == ',')
+            p++;
+    }
+    if (o->n_libs == 0) {
+        fprintf(stderr, "--lib needs at least one library\n");
+        exit(2);
+    }
+}
+
+typedef enum { CMD_MERGE, CMD_SORT, CMD_LIBSORT, CMD_BANDWIDTH } Command;
 
 static void parse_options(int argc, char **argv, Options *o, Command cmd)
 {
-    const int launches = cmd != CMD_BANDWIDTH;
+    const int launches = cmd == CMD_MERGE || cmd == CMD_SORT;
     memset(o, 0, sizeof *o);
     o->blocks[0] = 32;
     o->threads[0] = 128;
     o->n_launches = 1;
     o->variants[0] = CREW_SORT_V0;
     o->n_variants = 1;
+    for (int v = 0; v < GPU_LIB_N; v++)
+        o->libs[v] = (GpuLibSortKind)v;
+    o->n_libs = GPU_LIB_N;
     o->n = SIZE_MAX;
     o->reps = 5;
-    o->csv = cmd == CMD_SORT ? "results/gpu_sort.csv" : "results/gpu.csv";
+    o->csv = cmd == CMD_SORT || cmd == CMD_LIBSORT ? "results/gpu_sort.csv" : "results/gpu.csv";
     int i = 0;
     for (; i < argc && strncmp(argv[i], "--", 2) == 0; i++) {
         if (strcmp(argv[i], "--no-csv") == 0)
@@ -174,6 +219,8 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
             parse_launches(argv[++i], o);
         else if (cmd == CMD_SORT && strcmp(argv[i], "--variant") == 0)
             parse_variants(argv[++i], o);
+        else if (cmd == CMD_LIBSORT && strcmp(argv[i], "--lib") == 0)
+            parse_libs(argv[++i], o);
         else if (strcmp(argv[i], "--n") == 0)
             o->n = cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--reps") == 0)
@@ -446,6 +493,68 @@ static int run_sort(const char *path, const Options *o)
     return all_ok;
 }
 
+static int run_libsort(const char *path, const Options *o)
+{
+    if (!gpu_available()) {
+        fprintf(stderr, "no CUDA device\n");
+        exit(EXIT_FAILURE);
+    }
+    size_t n;
+    uint64_t *keys = cli_load(path, o->n, &n);
+    const uint64_t want = check_hash(keys, n);
+    uint64_t *in = gpu_host_alloc(n * sizeof *in), *out = gpu_host_alloc(n * sizeof *out);
+    memcpy(in, keys, n * sizeof *in);
+    free(keys);
+    GpuLibSort *g = gpu_lib_sort_create(n);
+
+    char gpu[256], cuda[256];
+    gpu_describe(gpu, sizeof gpu, cuda, sizeof cuda);
+
+    int all_ok = 1;
+    static double h2d[MAX_REPS], sort[MAX_REPS], d2h[MAX_REPS], total[MAX_REPS];
+    for (int k = 0; k < o->n_libs; k++) {
+        const GpuLibSortKind kind = o->libs[k];
+        int ok = 1;
+        double warm_start = bench_now();
+        for (int rep = -1; rep < o->reps; rep++) {   /* rep -1 is the warm-up */
+            memset(out, 0, n * sizeof *out);
+            GpuLibSortTimes t;
+            gpu_lib_sort(g, in, out, n, kind, &t);
+            ok &= check_sorted(out, n) && check_hash(out, n) == want;
+            if (rep >= 0) {
+                h2d[rep] = t.h2d_ms;
+                sort[rep] = t.sort_ms;
+                d2h[rep] = t.d2h_ms;
+                total[rep] = t.total_ms;
+            } else if (bench_now() - warm_start < WARMUP_S) {
+                rep--;                               /* warm up again */
+            }
+        }
+
+        GpuSortResult res = { .implementation = "cuda", .variant = GPU_LIB_NAMES[kind],
+                              .dataset = path, .n = n, .reps = o->reps, .local_ms = -1,
+                              .v_ms = -1, .merge_ms = -1, .check_ok = ok, .gpu = gpu,
+                              .cuda = cuda };
+        stats3(h2d, o->reps, &res.h2d_ms, NULL, NULL);
+        stats3(d2h, o->reps, &res.d2h_ms, NULL, NULL);
+        stats3(sort, o->reps, &res.kernel_ms, &res.kernel_min_ms, &res.kernel_max_ms);
+        stats3(total, o->reps, &res.total_ms, &res.total_min_ms, &res.total_max_ms);
+
+        printf("cuda %s  %s  n=%zu\n", GPU_LIB_NAMES[kind], path, n);
+        print_times("sort:", sort, o->reps);
+        print_times("total:", total, o->reps);
+        printf("  median: sort %.3f ms; h2d %.3f, d2h %.3f, total %.3f ms  check: %s\n",
+               res.kernel_ms, res.h2d_ms, res.d2h_ms, res.total_ms, ok ? "ok" : "FAILED");
+        if (o->csv)
+            bench_append_gpu_sort_csv(o->csv, &res);
+        all_ok &= ok;
+    }
+    gpu_lib_sort_destroy(g);
+    gpu_host_free(in);
+    gpu_host_free(out);
+    return all_ok;
+}
+
 static void run_bandwidth(const Options *o)
 {
     if (!gpu_available()) {
@@ -497,6 +606,10 @@ int main(int argc, char **argv)
     if (argc >= 3 && strcmp(argv[1], "sort") == 0) {
         parse_options(argc - 3, argv + 3, &o, CMD_SORT);
         return run_sort(argv[2], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    if (argc >= 3 && strcmp(argv[1], "libsort") == 0) {
+        parse_options(argc - 3, argv + 3, &o, CMD_LIBSORT);
+        return run_libsort(argv[2], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc >= 2 && strcmp(argv[1], "bandwidth") == 0) {
         parse_options(argc - 2, argv + 2, &o, CMD_BANDWIDTH);

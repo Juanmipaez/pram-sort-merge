@@ -21,7 +21,8 @@ CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu)) \
 
 PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp $(BUILD)/bandwidth $(BUILD)/cuda
 TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge \
-         $(BUILD)/test_crew_sort $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda
+         $(BUILD)/test_crew_sort $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda \
+         $(BUILD)/test_baselines_gpu
 # Code under test.
 TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o crew_merge_omp.o crew_trace.o \
                                    crew_sort_trace.o crew_sort_omp.o)
@@ -51,7 +52,7 @@ $(BUILD)/bandwidth: $(addprefix $(BUILD)/,bandwidth.o bench.o cli.o io.o)
 $(BUILD)/cuda: $(addprefix $(BUILD)/,cuda_main.o bench.o check.o cli.o crew_trace.o \
                                      crew_sort_trace.o io.o seq_merge.o seq_sort.o) \
                $(addprefix $(BUILD)/$(ARCH)/,gpu.cu.o crew_merge_cuda.cu.o crew_sort_cuda.cu.o \
-                                             bandwidth_gpu.cu.o) \
+                                             baselines_gpu.cu.o bandwidth_gpu.cu.o) \
                $(BUILD)/arch.stamp
 	$(CC) $(CFLAGS) $(filter %.o,$^) -o $@ $(CUDA_LIBS) -lm
 
@@ -69,6 +70,12 @@ $(BUILD)/test_crew_merge_cuda: tests/test_crew_merge_cuda.c $(TEST_OBJS) \
 $(BUILD)/test_crew_sort_cuda: tests/test_crew_sort_cuda.c $(TEST_OBJS) \
                               $(addprefix $(BUILD)/$(ARCH)/,gpu.cu.o crew_sort_cuda.cu.o) \
                               $(BUILD)/arch.stamp
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(filter %.o,$^) -o $@ $(CUDA_LIBS) -lm
+
+$(BUILD)/test_baselines_gpu: tests/test_baselines_gpu.c $(TEST_OBJS) \
+                             $(addprefix $(BUILD)/$(ARCH)/,gpu.cu.o baselines_gpu.cu.o) \
+                             $(BUILD)/arch.stamp
 	@mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(filter %.o,$^) -o $@ $(CUDA_LIBS) -lm
 
