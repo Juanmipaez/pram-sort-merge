@@ -82,6 +82,8 @@ different code, so they are not a comparison, only a reminder of the starting po
 
 ## The algorithms in one paragraph each
 
+The full description, why they are correct, and their running times (derived from the spec): **[docs/algorithms.md](docs/algorithms.md)**.
+
 **CREW MERGE** (p processors, sorted A and B, all keys distinct). Every processor picks one pivot from A and one
 from B, at equal spacing. The 2p − 2 pivots are merged into a list V by binary search. From V, each processor finds
 where its share of the output starts in A and in B, and then merges that share sequentially, writing straight to its
