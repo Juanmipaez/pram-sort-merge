@@ -17,17 +17,22 @@ C_OBJS    := $(patsubst src/%.c,$(BUILD)/%.o,$(wildcard src/*.c))
 CUDA_OBJS := $(patsubst src/%.cu,$(BUILD)/$(ARCH)/%.cu.o,$(wildcard src/*.cu)) \
              $(BUILD)/$(ARCH)/bandwidth_gpu.cu.o
 
-.PHONY: all test clean FORCE
+.PHONY: all cpu test test-cpu clean FORCE
 
-PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp $(BUILD)/bandwidth $(BUILD)/cuda
-TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge \
-         $(BUILD)/test_crew_sort $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda \
-         $(BUILD)/test_baselines_gpu
+# cpu / test-cpu build and run everything that needs no CUDA toolkit (used by CI).
+CPU_PROGS := $(BUILD)/show $(BUILD)/seq $(BUILD)/omp $(BUILD)/bandwidth
+PROGS     := $(CPU_PROGS) $(BUILD)/cuda
+CPU_TESTS := $(BUILD)/test_keys $(BUILD)/test_sort $(BUILD)/test_merge $(BUILD)/test_crew_merge \
+             $(BUILD)/test_crew_sort
+TESTS     := $(CPU_TESTS) $(BUILD)/test_crew_merge_cuda $(BUILD)/test_crew_sort_cuda \
+             $(BUILD)/test_baselines_gpu
 # Code under test.
 TEST_OBJS := $(addprefix $(BUILD)/,check.o seq_merge.o seq_sort.o crew_merge_omp.o crew_trace.o \
                                    crew_sort_trace.o crew_sort_omp.o)
 
 all: $(C_OBJS) $(CUDA_OBJS) $(PROGS)
+
+cpu: $(CPU_PROGS)
 
 # Holds the ARCH of the last build, and changes only when ARCH does, so that
 # programs with GPU code are relinked against the right build/<ARCH>/ objects.
@@ -95,10 +100,18 @@ $(BUILD)/$(ARCH)/%.cu.o: bench/%.cu
 	@mkdir -p $(@D)
 	$(NVCC) $(CPPFLAGS) $(NVCCFLAGS) -c $< -o $@
 
-test: all $(TESTS)
-	@for t in $(TESTS); do ./$$t || exit 1; done
+# test_trace_json.py also checks build/cuda when it exists and a GPU is present.
+define run_tests
+	@for t in $(1); do ./$$t || exit 1; done
 	@python3 tests/test_trace_json.py
 	@python3 tests/check_segment_bound.py
+endef
+
+test: all $(TESTS)
+	$(call run_tests,$(TESTS))
+
+test-cpu: cpu $(CPU_TESTS)
+	$(call run_tests,$(CPU_TESTS))
 
 clean:
 	rm -rf $(BUILD)

@@ -1,0 +1,33 @@
+name: CI
+
+# GitHub-hosted runners have no GPU and no CUDA toolkit, so CI builds and tests
+# the CPU code only (sequential, OpenMP, the Python trace/bound checks).
+# The CUDA code is built and tested locally with `make test`.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          gcc --version | head -n 1
+          python3 --version
+          nproc
+
+      - name: Build (CPU targets)
+        run: make -j"$(nproc)" cpu
+
+      - name: Test (CPU)
+        run: make test-cpu

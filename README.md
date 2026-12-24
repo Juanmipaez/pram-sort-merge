@@ -1,5 +1,7 @@
 # pram-sort-merge
 
+[![CI](https://github.com/Juanmipaez/pram-sort-merge/actions/workflows/ci.yml/badge.svg)](https://github.com/Juanmipaez/pram-sort-merge/actions/workflows/ci.yml)
+
 Two textbook PRAM algorithms, S. G. Akl's **CREW MERGE** and **CREW SORT**, implemented on real hardware:
 **CUDA C** on an RTX 5070 Laptop GPU and **C + OpenMP** on a 24-core CPU. They are measured against
 hand-written sequential code and against the production GPU sorts in Thrust and CUB, on two real datasets:
@@ -124,6 +126,7 @@ uv venv .venv && uv pip install --python .venv/bin/python -r requirements.txt
 # Build and test (synthetic inputs; GPU tests skip without a GPU)
 make                 # make ARCH=sm_75 for a Colab T4
 make test
+# No CUDA toolkit: make cpu && make test-cpu (what CI runs)
 build/show flights --check && build/show spotify --check
 
 # Benchmarks: every sweep, about 2 hours, then every plot and the final table.
