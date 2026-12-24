@@ -1,0 +1,22 @@
+--- run started 2026-12-23T23:15:06-05:00
+kernel: 7.3.8-1-cachyos
+gpu: NVIDIA GeForce RTX 5070 Laptop GPU, 620.85.02, 8151 MiB, 5, 16
+gpu max clocks (sm, mem): 3090 MHz, 12001 MHz
+gpu power limit: [N/A]
+gpu at start (pstate, temp, power, sm clock): P2, 48.44, 8.84 W, 180 MHz
+cuda: Cuda compilation tools, release 13.5, V13.5.79
+cpu:  Intel(R) Core(TM) Ultra 9 275HX
+platform_profile: balanced
+on AC: 1
+memory: 30 GiB
+libraries: thrust,thrust-merge,cub-radix,cub-merge; CREW SORT variants: v0,shared-net
+parts: all
+load average at start: 0.59 0.35 0.47 1/1959 399782
+pcie link after warm-up (gen, width): 5, 8
+gpu memory clock under load: P0, 12001 MHz
+gpu at end (pstate, temp, power, sm clock): P0, 66.72, 53.06 W, 1380 MHz
+load average at end: 1.32 0.64 0.57 1/1964 401509
+note: this run had the memory clock locked (sudo nvidia-smi --lock-memory-clocks=12001,12001, set by hand
+before the run). Under load the driver then reported the "Reliability" clock event reason as active.
+Kept as evidence that the lock is not neutral (docs/gpu_libsort.md); the M8 results are results/gpu_libsort/
+(default clocks).

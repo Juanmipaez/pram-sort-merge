@@ -5,6 +5,7 @@
     .venv/bin/python bench/plot.py gpu-sort [--dir results/gpu_sort] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-sort-v1 [--dir results/gpu_sort_v1] [--out docs/img]
     .venv/bin/python bench/plot.py omp-sort [--dir results/omp_sort] [--out docs/img]
+    .venv/bin/python bench/plot.py gpu-libsort [--dir results/gpu_libsort] [--out docs/img]
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
   omp_merge_speedup.png  CREW MERGE speedup over SEQUENTIAL MERGE vs threads
@@ -42,6 +43,12 @@ from results/omp_scaling):
                         by thread placement, and by input size (+ random keys)
   omp_sort_phases.png   local QUICKSORT vs merge rounds vs threads, and each
                         round's time against the copy-bandwidth floor
+
+gpu-libsort (ROADMAP M8, data from bench/sweep_gpu_libsort.sh, the CPU rows
+from results/omp_sort):
+  gpu_libsort.png  GPU kernel time vs n for CREW SORT and the library sorts, and
+                   the speedup over MERGESORT of every method at 60.4 M keys
+                   (GPU with copies), on the flights and on random keys
 """
 import argparse
 import glob
@@ -848,9 +855,100 @@ def plot_omp_sort_phases(omp, seq, bw, out):
     plt.close(fig)
 
 
+# --- gpu-libsort -----------------------------------------------------------
+
+LIB_SERIES = {  # variant column -> (label, color, marker); the CREW SORT colors as in gpu-sort-v1
+    "crew-sort": ("CREW SORT v0 (M6)", "#257de0", "o"),
+    "crew-sort-shared-net": ("CREW SORT shared-net (M7)", "#ee7fac", "v"),
+    "thrust-merge": ("Thrust sort + comparator (merge)", "#f2a600", "D"),
+    "cub-merge": ("CUB DeviceMergeSort", "#008a17", "P"),
+    "thrust": ("Thrust sort (radix)", "#f47230", "s"),
+    "cub-radix": ("CUB DeviceRadixSort", "#00b894", "^"),
+}
+
+
+def libsort_rows(folder, omp_folder):
+    """(GPU rows from <folder>/{crew,libs}.csv, OpenMP rows, sequential rows),
+    each with a "flights" column."""
+    gpu = load(folder)
+    omp = load(omp_folder)
+    for d in (gpu, omp):
+        d["flights"] = d["dataset"].str.contains("flights")
+    seq = omp[omp["implementation"] == "seq"]
+    omp = omp[omp["implementation"] == "omp"]
+    if gpu.empty or seq.empty or omp.empty:
+        raise SystemExit(f"need GPU rows in {folder}, omp and seq rows in {omp_folder}")
+    # The latest row per (variant, input), in case a part was rerun.
+    gpu = gpu.drop_duplicates(["variant", "dataset", "n"], keep="last")
+    return gpu, omp, seq
+
+
+def plot_libsort(gpu, omp, seq, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(13, 5), gridspec_kw={"width_ratios": [1, 1.1]})
+    fl = gpu[gpu["flights"]]
+    sizes = sorted(fl["n"].unique())
+    for v, (label, color, marker) in LIB_SERIES.items():
+        r = fl[fl["variant"] == v].sort_values("n")
+        if not r.empty:
+            ax0.plot(r["n"], r["kernel_ms"], color=color, marker=marker, ms=5, label=label)
+    # The copies alone (h2d + d2h), the same for every GPU sort: from the radix rows.
+    cp = fl[fl["variant"] == "cub-radix"].sort_values("n")
+    ax0.plot(cp["n"], cp["h2d_ms"] + cp["d2h_ms"], color=CEILING, ls="--", lw=1.2,
+             label="copies alone (h2d + d2h)")
+    ax0.set_xscale("log")
+    ax0.set_yscale("log")
+    ax0.set_xticks(sizes, [size_label(m) for m in sizes])
+    ax0.minorticks_off()
+    yt = [0.2, 0.5, 1, 2, 5, 10, 20, 50, 100]
+    ax0.set_yticks(yt, [f"{t:g}" for t in yt])
+    ax0.set_xlabel("n (first n flights)")
+    ax0.set_ylabel("GPU kernel time, median (ms, log scale)")
+    ax0.set_title("GPU sorts on the flights: kernels only", loc="left")
+    ax0.legend(loc="upper left", fontsize=8)
+
+    n = max(sizes)
+    rows = []   # (label, ms on the flights, ms on random keys, color)
+    for v, label in (("quicksort", "QUICKSORT, 1 P-core"), ("mergesort", "MERGESORT, 1 P-core")):
+        rows.append((label, seq_sort_at(seq, v, n), seq_sort_at(seq, v, n, False), "#b3b3b3"))
+    ob = {f: omp[(omp["flights"] == f) & (omp["n"] == n)] for f in (True, False)}
+    ob = {f: d.loc[d["median_ms"].idxmin()] for f, d in ob.items() if not d.empty}
+    rows.append((f"OpenMP CREW SORT, best ({int(ob[True]['threads'])} threads)",
+                 ob[True]["median_ms"], ob[False]["median_ms"] if False in ob else None, "#8c8c8c"))
+    for v, (label, color, _) in LIB_SERIES.items():
+        r = gpu[(gpu["variant"] == v) & (gpu["n"] == n)]
+        f, rr = r[r["flights"]], r[~r["flights"]]
+        if not f.empty:
+            rows.append((label + ", with copies", f["total_ms"].iloc[0],
+                         rr["total_ms"].iloc[0] if not rr.empty else None, color))
+    base = seq_sort_at(seq, "mergesort", n)
+    base_r = seq_sort_at(seq, "mergesort", n, False)
+    ys = range(len(rows))[::-1]
+    for y, (label, t, tr, color) in zip(ys, rows):
+        ax1.barh(y + 0.18, base / t, height=0.36, color=color)
+        ax1.annotate(f"{base / t:.1f}x  ({t:,.0f} ms)" if t >= 10 else f"{base / t:.1f}x  ({t:.1f} ms)",
+                     (base / t, y + 0.18), xytext=(4, 0), textcoords="offset points",
+                     va="center", fontsize=8, color=TEXT)
+        if tr is not None:
+            ax1.barh(y - 0.18, base_r / tr, height=0.36, color=color, alpha=0.45)
+            ax1.annotate(f"{base_r / tr:.1f}x", (base_r / tr, y - 0.18), xytext=(4, 0),
+                         textcoords="offset points", va="center", fontsize=7, color=TEXT2)
+    ax1.set_yticks(list(ys), [r[0] for r in rows], fontsize=8)
+    ax1.grid(axis="y", visible=False)
+    ax1.set_xlim(right=ax1.get_xlim()[1] * 1.18)
+    ax1.set_xlabel("speedup over MERGESORT on the same input (1 P-core)")
+    ax1.set_title(f"n = {size_label(n)}, end to end (dark: flights, light: random keys)",
+                  loc="left")
+    fig.suptitle("CREW SORT against library GPU sorts, RTX 5070 Laptop", x=0.01, ha="left",
+                 color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_libsort.png"))
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "gpu-sort-v1", "omp-sort"])
+    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "gpu-sort-v1", "omp-sort",
+                                     "gpu-libsort"])
     ap.add_argument("--dir", help="CSV folder (default results/<plot name with _>)")
     ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
                     help="CPU baselines for gpu-merge")
@@ -881,6 +979,11 @@ def main():
         plot_omp_sort_speedup(omp, seq, args.out)
         plot_omp_sort_phases(omp, seq, bw, args.out)
         names = ("omp_sort_speedup", "omp_sort_phases")
+    elif args.plot == "gpu-libsort":
+        gpu, omp, seq = libsort_rows(args.dir or os.path.join(ROOT, "results", "gpu_libsort"),
+                                     os.path.join(ROOT, "results", "omp_sort"))
+        plot_libsort(gpu, omp, seq, args.out)
+        names = ("gpu_libsort",)
     else:
         gpu = load(args.dir or os.path.join(ROOT, "results", "gpu_merge"))
         omp = load(args.omp_dir)

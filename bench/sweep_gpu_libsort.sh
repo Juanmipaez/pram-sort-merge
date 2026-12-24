@@ -9,6 +9,8 @@
 #   libs   thrust, thrust-merge, cub-radix, cub-merge (src/baselines_gpu.h) on the
 #          first 1 M, 4 M, 10 M, 25 M and all 60.4 M flights, and on 60.4 M
 #          random keys
+#   bandwidth  GPU read/write/copy/memcpy and pinned h2d/d2h (build/cuda bandwidth)
+#          on 461 MiB arrays (60.4 M keys), the ceiling for the sorts' passes
 #   crew   CREW SORT v0 (M6) and shared-net (M7's pick) on the same inputs, each
 #          at its fastest launch in results/gpu_sort_v1 (same for both variants):
 #          1 M: 512x256, 4 M: 1024x256, 10 M: 2048x256, 25 M: 8192x256,
@@ -87,8 +89,15 @@ log() { echo "[$(date +%T)] $*"; }
 build/cuda bandwidth --n 16M --reps 3 --no-csv > /dev/null
 echo "pcie link after warm-up (gen, width): $(gpu_query pcie.link.gen.current,pcie.link.width.current)" \
     >> "$OUT/machine.txt"
+# The driver may drop the memory clock between reps (12001 -> 9001 MHz on the
+# RTX 5070 Laptop), which makes bandwidth-bound sorts bimodal; see
+# docs/gpu_libsort.md. Record what the clock does during a short run.
+build/cuda bandwidth --n 16M --reps 3 --no-csv > /dev/null &
+sleep 0.5
+echo "gpu memory clock under load: $(gpu_query pstate,clocks.mem)" >> "$OUT/machine.txt"
+wait
 
-for part in libs crew; do
+for part in libs bandwidth crew; do
     if (( ${#ONLY[@]} )) && [[ ! " ${ONLY[*]} " == *" $part "* ]]; then
         continue
     fi
@@ -99,6 +108,11 @@ for part in libs crew; do
     csv="$OUT/$part.csv.partial"
     rm -f "$csv"
     log "$part"
+    if [[ $part == bandwidth ]]; then
+        build/cuda bandwidth --n $FLIGHTS_N --reps $REPS --csv "$csv" > /dev/null
+        mv "$csv" "$OUT/$part.csv"
+        continue
+    fi
     run() {   # FILE N(empty: all keys) LAUNCH
         local file=$1 n=$2 launch=$3
         if [[ ${FORCE:-0} != 1 ]] && ! on_ac; then
