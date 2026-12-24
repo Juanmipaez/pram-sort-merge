@@ -108,3 +108,56 @@ void cli_report(BenchResult *r, const double *ms, const char *csv)
     if (csv)
         bench_append_csv(csv, r);
 }
+
+char *cli_command_line(int argc, char **argv)
+{
+    size_t len = 1;
+    for (int i = 0; i < argc; i++)
+        len += 4 * strlen(argv[i]) + 3;
+    char *out = cli_xmalloc(len), *o = out;
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        int quote = !*a || strpbrk(a, " \t\n'\"\\$") != NULL;
+        if (i)
+            *o++ = ' ';
+        if (quote)
+            *o++ = '\'';
+        for (; *a; a++) {
+            if (quote && *a == '\'') {           /* ' -> '\'' */
+                memcpy(o, "'\\''", 4);
+                o += 4;
+            } else {
+                *o++ = *a;
+            }
+        }
+        if (quote)
+            *o++ = '\'';
+    }
+    *o = '\0';
+    return out;
+}
+
+FILE *cli_open_out(const char *path)
+{
+    if (strcmp(path, "-") == 0)
+        return stdout;
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+    return f;
+}
+
+void cli_close_out(FILE *f, const char *path)
+{
+    int bad = ferror(f);
+    if (f == stdout)
+        bad |= fflush(f) != 0;
+    else
+        bad |= fclose(f) != 0;
+    if (bad) {
+        fprintf(stderr, "%s: write failed\n", path);
+        exit(EXIT_FAILURE);
+    }
+}

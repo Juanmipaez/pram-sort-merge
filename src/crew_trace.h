@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,19 @@ typedef struct {
  * every key of C the list position and processor it came from. */
 void crew_trace_print(const CrewTrace *t, const uint64_t *a, const uint64_t *b,
                       const uint64_t *c);
+
+/* Writes the same trace as JSON to f, for viz/index.html. Positions are
+ * 1-based as in crew_trace_print; every segment is half-open. Fields:
+ *   format "crew-merge-trace", version 1, command (the program's command line),
+ *   value_type "uint32" | "float32" (keys are [value, index], the value
+ *   decoded if float32), r, s, p, block_dim (0: OpenMP), copy, ca, cb,
+ *   a, b (the sorted keys), pivots [{i, a, b}] (positions of a'_i, b'_i),
+ *   v [{key, k, list}] (V[1..2p-2]), q [[x, y]] (Q(1)..Q(p+1)),
+ *   processors [{i, thread, c: [k0, k1)}] (the segment of C processor i wrote),
+ *   c [{key, from "a"|"b", pos, proc}], check (C equals SEQUENTIAL MERGE).
+ * With copy (A or B empty), pivots, v and q are empty. */
+void crew_trace_json(FILE *f, const CrewTrace *t, const uint64_t *a, const uint64_t *b,
+                     const uint64_t *c, int float_values, int check_ok, const char *command);
 
 /* Frees the arrays and zeroes *t. */
 void crew_trace_free(CrewTrace *t);

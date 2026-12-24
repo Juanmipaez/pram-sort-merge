@@ -16,6 +16,8 @@
  *   --trace      for small inputs (at most TRACE_MAX keys): run once, untimed,
  *                and print the pivots, V, each Q(i) and the segment of C each
  *                processor writes, as build/omp merge --trace does
+ *   --trace-json PATH  like --trace, but write the trace as JSON to PATH ("-"
+ *                for stdout) for viz/index.html, as build/omp merge does
  *
  *   build/cuda sort FILE [--launch BxT[,BxT...]] [--variant V[,V...]] [--n N]
  *                        [--reps R] [--csv PATH | --no-csv] [--trace]
@@ -91,13 +93,16 @@ typedef struct {
     int reps;
     const char *csv;   /* NULL: no row */
     int trace;
+    const char *trace_json;   /* merge: NULL for none */
 } Options;
+
+static char *command_line;    /* recorded in --trace-json output */
 
 static void usage(void)
 {
     fprintf(stderr,
             "usage: cuda merge A B [--launch BxT[,BxT...]] [--n N] [--reps R]\n"
-            "                      [--csv PATH | --no-csv] [--trace]\n"
+            "                      [--csv PATH | --no-csv] [--trace] [--trace-json PATH]\n"
             "       cuda sort FILE [--launch BxT[,BxT...]] [--variant V[,V...]] [--n N]\n"
             "                      [--reps R] [--csv PATH | --no-csv] [--trace]\n"
             "                      (V: v0 net block shared shared-net)\n"
@@ -227,13 +232,19 @@ static void parse_options(int argc, char **argv, Options *o, Command cmd)
             o->reps = (int)cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--csv") == 0)
             o->csv = argv[++i];
+        else if (cmd == CMD_MERGE && strcmp(argv[i], "--trace-json") == 0)
+            o->trace_json = argv[++i];
         else
             usage();
     }
     if (i != argc || o->reps < 1 || o->reps > MAX_REPS)
         usage();
-    if (o->trace && (o->n_launches != 1 || o->n_variants != 1)) {
+    if ((o->trace || o->trace_json) && (o->n_launches != 1 || o->n_variants != 1)) {
         fprintf(stderr, "--trace takes a single --launch BxT and a single --variant\n");
+        exit(2);
+    }
+    if (o->trace && o->trace_json && strcmp(o->trace_json, "-") == 0) {
+        fprintf(stderr, "--trace prints to stdout: give --trace-json a file\n");
         exit(2);
     }
 }
@@ -280,7 +291,7 @@ static int run_merge(const char *path_a, const char *path_b, const Options *o)
     char gpu[256], cuda[256];
     gpu_describe(gpu, sizeof gpu, cuda, sizeof cuda);
 
-    if (o->trace) {
+    if (o->trace || o->trace_json) {
         if (n > TRACE_MAX) {
             fprintf(stderr, "--trace is for small inputs (at most %d keys; use --n)\n",
                     TRACE_MAX);
@@ -288,14 +299,26 @@ static int run_merge(const char *path_a, const char *path_b, const Options *o)
         }
         CrewTrace t;
         crew_cuda_merge(g, ha, hb, hc, o->blocks[0], o->threads[0], NULL, &t);
-        printf("%s (%s)\n", gpu, cuda);
-        crew_trace_print(&t, ha, hb, hc);
-        crew_trace_free(&t);
         size_t diff = check_first_diff(hc, want, n);
+        if (o->trace_json) {
+            FILE *f = cli_open_out(o->trace_json);
+            crew_trace_json(f, &t, ha, hb, hc, cli_float_values(path_a), diff == n,
+                            command_line);
+            cli_close_out(f, o->trace_json);
+        }
+        /* With JSON on stdout, the check goes to stderr. */
+        FILE *msg = o->trace || strcmp(o->trace_json, "-") ? stdout : stderr;
+        if (o->trace) {
+            printf("%s (%s)\n", gpu, cuda);
+            crew_trace_print(&t, ha, hb, hc);
+        }
+        crew_trace_free(&t);
         if (diff == n)
-            printf("\ncheck: C equals SEQUENTIAL MERGE position by position (%zu keys)\n", n);
+            fprintf(msg, "%scheck: C equals SEQUENTIAL MERGE position by position (%zu keys)\n",
+                    o->trace ? "\n" : "", n);
         else
-            printf("\ncheck: FAILED, C differs from SEQUENTIAL MERGE at c%zu\n", diff + 1);
+            fprintf(msg, "%scheck: FAILED, C differs from SEQUENTIAL MERGE at c%zu\n",
+                    o->trace ? "\n" : "", diff + 1);
         crew_cuda_destroy(g);
         gpu_host_free(ha);
         gpu_host_free(hb);
@@ -599,6 +622,7 @@ static void run_bandwidth(const Options *o)
 int main(int argc, char **argv)
 {
     Options o;
+    command_line = cli_command_line(argc, argv);
     if (argc >= 4 && strcmp(argv[1], "merge") == 0) {
         parse_options(argc - 4, argv + 4, &o, CMD_MERGE);
         return run_merge(argv[2], argv[3], &o) ? EXIT_SUCCESS : EXIT_FAILURE;

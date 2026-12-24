@@ -97,6 +97,7 @@ $(BUILD)/$(ARCH)/%.cu.o: bench/%.cu
 
 test: all $(TESTS)
 	@for t in $(TESTS); do ./$$t || exit 1; done
+	@python3 tests/test_trace_json.py
 
 clean:
 	rm -rf $(BUILD)

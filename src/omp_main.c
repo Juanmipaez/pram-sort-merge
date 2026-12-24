@@ -23,6 +23,9 @@
  *                and print the pivots, V, each Q(i) and the segment of C each
  *                processor writes, in the 1-based notation of the course notes
  *                (sort: for every merge of every round, after each chunk)
+ *   --trace-json PATH  merge only: like --trace, but write the trace as JSON
+ *                to PATH ("-" for stdout) for viz/index.html (format in
+ *                crew_trace.h). Can be given with --trace unless PATH is "-".
  *
  * Loading, sorting the merge inputs, the reference merge and restoring the
  * sort's input are never timed. For each p, the timed runs follow at least
@@ -57,14 +60,18 @@ typedef struct {
     int reps;
     const char *csv;   /* NULL: no row */
     int trace;
+    const char *trace_json;   /* NULL: none */
 } Options;
+
+static char *command_line;    /* recorded in --trace-json output */
 
 _Noreturn static void usage(void)
 {
     fprintf(stderr,
             "usage: omp merge branchless|branchy A B [options]\n"
             "       omp sort branchless|branchy FILE [options]\n"
-            "options: --threads P  --n N  --reps R  --csv PATH  --no-csv  --trace\n");
+            "options: --threads P  --n N  --reps R  --csv PATH  --no-csv  --trace\n"
+            "         --trace-json PATH (merge)\n");
     exit(2);
 }
 
@@ -88,6 +95,8 @@ static void parse_options(int argc, char **argv, Options *o, const char *csv)
             o->reps = (int)cli_parse_count(argv[++i]);
         else if (strcmp(argv[i], "--csv") == 0)
             o->csv = argv[++i];
+        else if (strcmp(argv[i], "--trace-json") == 0)
+            o->trace_json = argv[++i];
         else
             usage();
     }
@@ -96,8 +105,12 @@ static void parse_options(int argc, char **argv, Options *o, const char *csv)
     for (int k = 0; k < o->n_threads; k++)
         if (o->threads[k] > 4096)
             usage();
-    if (o->trace && o->n_threads != 1) {
-        fprintf(stderr, "--trace takes a single --threads P\n");
+    if ((o->trace || o->trace_json) && o->n_threads != 1) {
+        fprintf(stderr, "--trace and --trace-json take a single --threads P\n");
+        exit(2);
+    }
+    if (o->trace && o->trace_json && strcmp(o->trace_json, "-") == 0) {
+        fprintf(stderr, "--trace prints to stdout: give --trace-json a file\n");
         exit(2);
     }
 }
@@ -125,7 +138,7 @@ static int run_merge(const char *variant, const char *path_a, const char *path_b
     uint64_t *c = cli_xmalloc((r + s) * sizeof *c);
     seq_merge(a, r, b, s, want);
 
-    if (o->trace) {
+    if (o->trace || o->trace_json) {
         if (r + s > TRACE_MAX) {
             fprintf(stderr, "--trace is for small inputs (at most %d keys; use --n)\n",
                     TRACE_MAX);
@@ -133,13 +146,24 @@ static int run_merge(const char *variant, const char *path_a, const char *path_b
         }
         CrewTrace t;
         crew_merge_omp(a, r, b, s, c, o->threads[0], merge, &t);
-        crew_trace_print(&t, a, b, c);
-        crew_trace_free(&t);
         size_t diff = check_first_diff(c, want, r + s);
+        if (o->trace_json) {
+            FILE *f = cli_open_out(o->trace_json);
+            crew_trace_json(f, &t, a, b, c, cli_float_values(path_a), diff == r + s,
+                            command_line);
+            cli_close_out(f, o->trace_json);
+        }
+        /* With JSON on stdout, the check goes to stderr. */
+        FILE *msg = o->trace || !o->trace_json || strcmp(o->trace_json, "-") ? stdout : stderr;
+        if (o->trace)
+            crew_trace_print(&t, a, b, c);
+        crew_trace_free(&t);
         if (diff == r + s)
-            printf("\ncheck: C equals SEQUENTIAL MERGE position by position (%zu keys)\n", r + s);
+            fprintf(msg, "%scheck: C equals SEQUENTIAL MERGE position by position (%zu keys)\n",
+                    o->trace ? "\n" : "", r + s);
         else
-            printf("\ncheck: FAILED, C differs from SEQUENTIAL MERGE at c%zu\n", diff + 1);
+            fprintf(msg, "%scheck: FAILED, C differs from SEQUENTIAL MERGE at c%zu\n",
+                    o->trace ? "\n" : "", diff + 1);
         free(a);
         free(b);
         free(want);
@@ -292,12 +316,17 @@ static int run_sort(const char *variant, const char *path, const Options *o)
 int main(int argc, char **argv)
 {
     Options o;
+    command_line = cli_command_line(argc, argv);
     if (argc >= 5 && strcmp(argv[1], "merge") == 0) {
         parse_options(argc - 5, argv + 5, &o, "results/cpu.csv");
         return run_merge(argv[2], argv[3], argv[4], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     if (argc >= 4 && strcmp(argv[1], "sort") == 0) {
         parse_options(argc - 4, argv + 4, &o, "results/cpu_sort.csv");
+        if (o.trace_json) {
+            fprintf(stderr, "--trace-json is for merge (sort traces print with --trace)\n");
+            exit(2);
+        }
         return run_sort(argv[2], argv[3], &o) ? EXIT_SUCCESS : EXIT_FAILURE;
     }
     usage();

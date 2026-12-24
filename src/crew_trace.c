@@ -52,6 +52,63 @@ static void put_thread(const CrewTrace *t, int i)
         printf("thread %d", t->thread[i]);
 }
 
+/* For every 1-based position k of C: the processor that wrote it, and the
+ * list ('a' or 'b') and 1-based position it came from. */
+typedef struct {
+    int *proc;
+    char *from;
+    size_t *pos;
+} CrewLabels;
+
+/* The segment processor i wrote: C[k0..k1), 1-based, half-open. */
+static void segment_of(const CrewTrace *t, int i, size_t *k0, size_t *k1)
+{
+    if (t->copy) {
+        size_t n = t->r + t->s, chunk = (n + (size_t)t->p - 1) / (size_t)t->p;
+        size_t lo = (size_t)(i - 1) * chunk, hi = lo + chunk;
+        *k0 = (lo < n ? lo : n) + 1;
+        *k1 = (hi < n ? hi : n) + 1;
+    } else {
+        *k0 = t->qx[i] + t->qy[i] - 1;
+        *k1 = t->qx[i + 1] + t->qy[i + 1] - 1;
+    }
+}
+
+/* Replays each processor's segment to label every key of C. */
+static CrewLabels label_c(const CrewTrace *t, const uint64_t *a, const uint64_t *b)
+{
+    const size_t n = t->r + t->s;
+    CrewLabels l = { xmalloc((n + 1) * sizeof *l.proc), xmalloc(n + 1),
+                     xmalloc((n + 1) * sizeof *l.pos) };
+    for (int i = 1; i <= t->p; i++) {
+        size_t k0, k1;
+        segment_of(t, i, &k0, &k1);
+        if (t->copy) {
+            for (size_t k = k0; k < k1; k++) {
+                l.proc[k] = i;
+                l.from[k] = t->r ? 'a' : 'b';
+                l.pos[k] = k;
+            }
+            continue;
+        }
+        size_t x = t->qx[i], y = t->qy[i], x1 = t->qx[i + 1], y1 = t->qy[i + 1];
+        for (size_t k = k0; k < k1; k++) {
+            int take_b = x >= x1 || (y < y1 && b[y - 1] < a[x - 1]);
+            l.proc[k] = i;
+            l.from[k] = take_b ? 'b' : 'a';
+            l.pos[k] = take_b ? y++ : x++;
+        }
+    }
+    return l;
+}
+
+static void free_labels(CrewLabels *l)
+{
+    free(l->proc);
+    free(l->from);
+    free(l->pos);
+}
+
 void crew_trace_print(const CrewTrace *t, const uint64_t *a, const uint64_t *b,
                       const uint64_t *c)
 {
@@ -74,20 +131,10 @@ void crew_trace_print(const CrewTrace *t, const uint64_t *a, const uint64_t *b,
         putchar('\n');
     }
 
-    /* Which processor wrote each position of C, and from where. */
-    int *proc = xmalloc((t->r + t->s + 1) * sizeof *proc);
-    char *from = xmalloc(t->r + t->s + 1);
-    size_t *pos = xmalloc((t->r + t->s + 1) * sizeof *pos);
-
     if (t->copy) {
         size_t n = t->r + t->s, chunk = (n + (size_t)p - 1) / (size_t)p;
         printf("\n%s is empty: C is a copy of %s, split into %d chunks of up to %zu keys.\n",
                t->r ? "B" : "A", t->r ? "A" : "B", p, chunk);
-        for (size_t k = 1; k <= n; k++) {
-            proc[k] = (int)((k - 1) / chunk) + 1;
-            from[k] = t->r ? 'a' : 'b';
-            pos[k] = k;
-        }
     } else {
         printf("\nStep 1: pivots, ceil(r/p) = %zu, ceil(s/p) = %zu\n", t->ca, t->cb);
         if (p == 1)
@@ -133,27 +180,17 @@ void crew_trace_print(const CrewTrace *t, const uint64_t *a, const uint64_t *b,
             } else {
                 printf("      writes nothing\n");
             }
-
-            /* Replay the segment's merge to label every key it wrote. */
-            size_t x = x0, y = y0;
-            for (size_t k = k0; k < k1; k++) {
-                int take_b = x >= x1 || (y < y1 && b[y - 1] < a[x - 1]);
-                proc[k] = i;
-                from[k] = take_b ? 'b' : 'a';
-                pos[k] = take_b ? y++ : x++;
-            }
         }
     }
 
+    CrewLabels l = label_c(t, a, b);
     printf("\nC:\n");
     for (size_t k = 1; k <= t->r + t->s; k++) {
         char key[32];
         snprintf(key, sizeof key, "%u#%u", key_value(c[k - 1]), key_index(c[k - 1]));
-        printf("  c%-3zu = %-16s (%c%zu, P%d)\n", k, key, from[k], pos[k], proc[k]);
+        printf("  c%-3zu = %-16s (%c%zu, P%d)\n", k, key, l.from[k], l.pos[k], l.proc[k]);
     }
-    free(proc);
-    free(from);
-    free(pos);
+    free_labels(&l);
 }
 
 void crew_trace_free(CrewTrace *t)
@@ -165,4 +202,96 @@ void crew_trace_free(CrewTrace *t)
     free(t->qy);
     free(t->thread);
     *t = (CrewTrace){ 0 };
+}
+
+/* A JSON string: escapes quotes, backslashes and control characters. */
+static void json_string(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch == '"' || ch == '\\')
+            fprintf(f, "\\%c", ch);
+        else if (ch < 0x20)
+            fprintf(f, "\\u%04x", ch);
+        else
+            fputc(ch, f);
+    }
+    fputc('"', f);
+}
+
+/* A key as [value, index]; the value decoded to the float32 it encodes if
+ * float_values (see docs/keys.md). */
+static void json_key(FILE *f, uint64_t key, int float_values)
+{
+    if (float_values)
+        fprintf(f, "[%.9g, %u]", (double)key_to_float(key_value(key)), key_index(key));
+    else
+        fprintf(f, "[%u, %u]", key_value(key), key_index(key));
+}
+
+static void json_keys(FILE *f, const char *name, const uint64_t *x, size_t n, int float_values)
+{
+    fprintf(f, "  \"%s\": [", name);
+    for (size_t i = 0; i < n; i++) {
+        fputs(i % 8 ? ", " : (i ? ",\n    " : "\n    "), f);
+        json_key(f, x[i], float_values);
+    }
+    fputs(n ? "\n  ],\n" : "],\n", f);
+}
+
+void crew_trace_json(FILE *f, const CrewTrace *t, const uint64_t *a, const uint64_t *b,
+                     const uint64_t *c, int float_values, int check_ok, const char *command)
+{
+    const int p = t->p;
+    fprintf(f, "{\n  \"format\": \"crew-merge-trace\",\n  \"version\": 1,\n  \"command\": ");
+    json_string(f, command);
+    fprintf(f, ",\n  \"value_type\": \"%s\",\n", float_values ? "float32" : "uint32");
+    fprintf(f, "  \"r\": %zu,\n  \"s\": %zu,\n  \"p\": %d,\n", t->r, t->s, p);
+    fprintf(f, "  \"block_dim\": %d,\n  \"copy\": %s,\n", t->block_dim, t->copy ? "true" : "false");
+    fprintf(f, "  \"ca\": %zu,\n  \"cb\": %zu,\n", t->ca, t->cb);
+    json_keys(f, "a", a, t->r, float_values);
+    json_keys(f, "b", b, t->s, float_values);
+
+    fputs("  \"pivots\": [", f);
+    for (int i = 1; !t->copy && i <= p - 1; i++)
+        fprintf(f, "%s{\"i\": %d, \"a\": %zu, \"b\": %zu}", i > 1 ? ",\n    " : "\n    ", i,
+                t->pa[i], t->pb[i]);
+    fputs(!t->copy && p > 1 ? "\n  ],\n" : "],\n", f);
+
+    fputs("  \"v\": [", f);
+    for (int k = 1; !t->copy && k <= 2 * p - 2; k++) {
+        fputs(k > 1 ? ",\n    " : "\n    ", f);
+        fputs("{\"key\": ", f);
+        json_key(f, t->v[k].value, float_values);
+        fprintf(f, ", \"k\": %d, \"list\": \"%c\"}", t->v[k].k, t->v[k].origin);
+    }
+    fputs(!t->copy && p > 1 ? "\n  ],\n" : "],\n", f);
+
+    fputs("  \"q\": [", f);
+    for (int i = 1; !t->copy && i <= p + 1; i++)
+        fprintf(f, "%s[%zu, %zu]", i > 1 ? ", " : "", t->qx[i], t->qy[i]);
+    fputs("],\n", f);
+
+    fputs("  \"processors\": [", f);
+    for (int i = 1; i <= p; i++) {
+        size_t k0, k1;
+        segment_of(t, i, &k0, &k1);
+        fprintf(f, "%s{\"i\": %d, \"thread\": %d, \"c\": [%zu, %zu]}", i > 1 ? ",\n    " : "\n    ",
+                i, t->thread[i], k0, k1);
+    }
+    fputs("\n  ],\n", f);
+
+    CrewLabels l = label_c(t, a, b);
+    fputs("  \"c\": [", f);
+    for (size_t k = 1; k <= t->r + t->s; k++) {
+        fputs(k > 1 ? ",\n    " : "\n    ", f);
+        fputs("{\"key\": ", f);
+        json_key(f, c[k - 1], float_values);
+        fprintf(f, ", \"from\": \"%c\", \"pos\": %zu, \"proc\": %d}", l.from[k], l.pos[k], l.proc[k]);
+    }
+    fputs(t->r + t->s ? "\n  ],\n" : "],\n", f);
+    free_labels(&l);
+
+    fprintf(f, "  \"check\": %s\n}\n", check_ok ? "true" : "false");
 }
