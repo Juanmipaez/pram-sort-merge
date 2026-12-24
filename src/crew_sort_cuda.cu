@@ -472,6 +472,19 @@ static size_t block_smem(size_t n, int p, int threads, CrewSortVariant variant)
 int crew_sort_cuda_supported(const CrewSortCuda *g, int blocks, int threads,
                              CrewSortVariant variant, char *why, size_t len)
 {
+    if (uses_net(variant)) {
+        /* The network's registers (about 96 a thread) cap the block size. */
+        cudaFuncAttributes fa;
+        if (variant == CREW_SORT_NET)
+            GPU_CHECK(cudaFuncGetAttributes(&fa, local_net_kernel));
+        else
+            GPU_CHECK(cudaFuncGetAttributes(&fa, block_net_kernel));
+        if (threads > fa.maxThreadsPerBlock) {
+            snprintf(why, len, "%s uses %d registers a thread, so at most %d threads per block",
+                     CREW_SORT_VARIANT_NAMES[variant], fa.numRegs, fa.maxThreadsPerBlock);
+            return 0;
+        }
+    }
     if (!is_fused(variant))
         return 1;
     size_t bytes = block_smem(g->n, blocks * threads, threads, variant);

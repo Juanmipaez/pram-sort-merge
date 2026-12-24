@@ -3,6 +3,7 @@
     .venv/bin/python bench/plot.py omp-scaling [--dir results/omp_scaling] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-merge [--dir results/gpu_merge] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-sort [--dir results/gpu_sort] [--out docs/img]
+    .venv/bin/python bench/plot.py gpu-sort-v1 [--dir results/gpu_sort_v1] [--out docs/img]
     .venv/bin/python bench/plot.py omp-sort [--dir results/omp_sort] [--out docs/img]
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
@@ -28,6 +29,12 @@ from results/gpu_merge/bandwidth.csv):
   gpu_sort_rounds.png  per-round breakdown at a few launches: stacked phases,
                        and each round's time against the copy-bandwidth floor
                        (dashed: the same launches on random keys)
+
+gpu-sort-v1 (ROADMAP M7, data from bench/sweep_gpu_sort_v1.sh):
+  gpu_sort_v1_time.png    kernel time vs p for each variant (all flights, dashed:
+                          random keys), and vs threads per block at p = 4M
+  gpu_sort_v1_phases.png  stacked phases at each variant's best launch, and the
+                          best variant time over v0's best at each n
 
 omp-sort (ROADMAP M7, data from bench/sweep_omp_sort.sh, the CPU copy ceiling
 from results/omp_scaling):
@@ -560,6 +567,146 @@ def plot_sort_rounds(gpu, rnd, bw, out):
     plt.close(fig)
 
 
+# --- gpu-sort-v1 -----------------------------------------------------------
+
+V1_VARIANTS = {  # variant column -> (label, color, marker); palette order, fixed
+    "crew-sort": ("v0 (M6)", "#257de0", "o"),
+    "crew-sort-net": ("net: network for chunks <= 32", "#f47230", "s"),
+    "crew-sort-block": ("block: in-block rounds, global memory", "#00b894", "^"),
+    "crew-sort-shared": ("shared: in-block rounds, shared memory", "#f2a600", "D"),
+    "crew-sort-shared-net": ("shared-net: shared + network", "#ee7fac", "v"),
+}
+V1_PHASES = [  # stacked segments: column, label, color
+    ("h2d_ms", "copy keys to GPU", "#f2a600"),
+    ("local_sort_ms", "local sort (+ in-block rounds)", "#ee7fac"),
+    ("v_ms", "global rounds: pivots + V", "#519ced"),
+    ("merge_ms", "global rounds: Q(i) + merge", "#257de0"),
+    ("d2h_ms", "copy keys back", "#8c8c8c"),
+]
+
+
+def v1_rows(folder):
+    """(GPU rows on the flights, GPU rows on random keys), all variants."""
+    df = load(folder)
+    gpu = df[df["implementation"] == "cuda"].copy()
+    if gpu.empty:
+        raise SystemExit(f"no GPU rows in {folder}")
+    gpu["launch"] = (gpu["blocks"].astype(int).astype(str) + "x"
+                     + gpu["threads_per_block"].astype(int).astype(str))
+    # In-block rounds have no global kernels, so their round_ms entries are empty.
+    gpu["block_rounds"] = gpu["round_ms"].map(
+        lambda s: sum(x in ("", "nan") for x in str(s).split(";")))
+    return gpu[gpu["dataset"].str.contains("flights")], gpu[gpu["source"] == "random"]
+
+
+def v1_series(gpu, variant, n, threads=256):
+    r = gpu[(gpu["variant"] == variant) & (gpu["n"] == n) & (gpu["threads_per_block"] == threads)]
+    return r.sort_values("p")
+
+
+def plot_v1_time(gpu, rnd, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(12, 4.8))
+    n = gpu["n"].max()
+    for v, (label, color, marker) in V1_VARIANTS.items():
+        r = v1_series(gpu, v, n)
+        if r.empty:
+            continue
+        ax0.plot(r["p"], r["kernel_ms"], color=color, marker=marker, ms=5, label=label)
+        rr = v1_series(rnd, v, n)
+        if not rr.empty:
+            ax0.plot(rr["p"], rr["kernel_ms"], color=color, ls="--", lw=1.2)
+    p_axis(ax0, 2**12, 2**24)
+    ax0.set_yscale("log")
+    yt = [80, 100, 150, 200, 300, 400, 600]
+    ax0.set_yticks(yt, [str(t) for t in yt])
+    ax0.minorticks_off()
+    ax0.set_xlabel("p = CUDA threads (PRAM processors), 256 per block")
+    ax0.set_ylabel("kernel time, median (ms, log scale)")
+    ax0.set_title(f"All flights, n = {size_label(n)} (dashed: random keys)", loc="left")
+    ax0.legend(loc="upper right", fontsize=8)
+
+    ps = sorted(gpu[gpu["threads_per_block"] != 256]["p"].unique())
+    p_shape = 2**22 if 2**22 in ps or not ps else ps[len(ps) // 2]
+    for v, (label, color, marker) in V1_VARIANTS.items():
+        r = gpu[(gpu["variant"] == v) & (gpu["n"] == n) & (gpu["p"] == p_shape)]
+        r = r.sort_values("threads_per_block")
+        if not r.empty:
+            ax1.plot(r["threads_per_block"], r["kernel_ms"], color=color, marker=marker, ms=5,
+                     label=label)
+    ticks = [32, 64, 128, 256, 512, 1024]
+    ax1.set_xscale("log", base=2)
+    ax1.set_xticks(ticks, [str(t) for t in ticks])
+    ax1.minorticks_off()
+    ax1.set_xlabel("threads per block (in-block rounds = log2 of it)")
+    ax1.set_ylabel("kernel time, median (ms)")
+    ax1.set_ylim(bottom=0)
+    ax1.set_title(f"Block shape at p = {p_label(p_shape)}, all flights", loc="left")
+    fig.suptitle("CREW SORT v1 variants on the RTX 5070 Laptop", x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_sort_v1_time.png"))
+    plt.close(fig)
+
+
+def plot_v1_phases(gpu, rnd, out):
+    n = gpu["n"].max()
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(13, 4.8), gridspec_kw={"width_ratios": [1.3, 1]})
+    names = [v for v in V1_VARIANTS if not gpu[(gpu["variant"] == v) & (gpu["n"] == n)].empty]
+    for y, v in enumerate(names[::-1]):
+        rows = gpu[(gpu["variant"] == v) & (gpu["n"] == n)]
+        r = rows.loc[rows["kernel_ms"].idxmin()]
+        left = 0
+        for col, _, color in V1_PHASES:
+            ax0.barh(y, r[col], left=left, color=color, height=0.6, edgecolor="white",
+                     linewidth=1)
+            left += r[col]
+        ax0.annotate(f"{r['total_ms']:.1f} ms (kernels {r['kernel_ms']:.1f})", (left, y),
+                     xytext=(4, 0), textcoords="offset points", va="center", fontsize=8,
+                     color=TEXT)
+    def label(v):
+        r = gpu[(gpu["variant"] == v) & (gpu["n"] == n)].sort_values("kernel_ms").iloc[0]
+        name = "v0" if v == "crew-sort" else v.replace("crew-sort-", "")
+        inb = f", {int(r['block_rounds'])} of {int(r['rounds'])} rounds in-block" \
+            if r["block_rounds"] else f", {int(r['rounds'])} rounds"
+        return f"{name}\n{r['launch']}{inb}"
+    ax0.set_yticks(range(len(names)), [label(v) for v in names[::-1]])
+    ax0.grid(axis="y", visible=False)
+    ax0.set_xlabel("ms (medians)")
+    ax0.set_xlim(right=ax0.get_xlim()[1] * 1.25)
+    ax0.set_title(f"Where the time goes at each variant's best launch, n = {size_label(n)}",
+                  loc="left")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in V1_PHASES]
+    ax0.legend(handles, [lbl for _, lbl, _ in V1_PHASES], loc="upper center",
+               bbox_to_anchor=(0.45, -0.13), ncol=3, fontsize=8)
+
+    sizes = sorted(gpu["n"].unique())
+    best_v0 = {m: gpu[(gpu["variant"] == "crew-sort") & (gpu["n"] == m)]["kernel_ms"].min()
+               for m in sizes}
+    for v, (label, color, marker) in V1_VARIANTS.items():
+        if v == "crew-sort":
+            continue
+        ys = [best_v0[m] / gpu[(gpu["variant"] == v) & (gpu["n"] == m)]["kernel_ms"].min()
+              for m in sizes]
+        ax1.plot(sizes, ys, color=color, marker=marker, ms=5, label=label)
+        rv0 = rnd[(rnd["variant"] == "crew-sort") & (rnd["n"] == n)]["kernel_ms"].min()
+        rv = rnd[(rnd["variant"] == v) & (rnd["n"] == n)]["kernel_ms"].min()
+        if rv == rv and rv0 == rv0:   # not NaN
+            ax1.plot([n * 1.12], [rv0 / rv], color=color, marker=marker, ms=6, ls="",
+                     markerfacecolor="white")
+    ax1.axhline(1, color=CEILING, lw=1.2, ls="--", zorder=0)
+    ax1.annotate("v0 (M6)", (sizes[0], 1), xytext=(0, 4), textcoords="offset points",
+                 fontsize=8, color=TEXT2)
+    ax1.set_xscale("log")
+    ax1.set_xticks(sizes, [size_label(m) for m in sizes])
+    ax1.minorticks_off()
+    ax1.set_xlabel("n (first n flights; hollow markers: 60.4 M random keys)")
+    ax1.set_ylabel("speedup of best kernel time over v0's best")
+    ax1.set_title("Best launch vs best launch, at each n", loc="left")
+    ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "gpu_sort_v1_phases.png"))
+    plt.close(fig)
+
+
 # --- omp-sort --------------------------------------------------------------
 
 THREAD_TICKS = [1, 4, 8, 12, 16, 20, 24, 32, 48]
@@ -703,7 +850,7 @@ def plot_omp_sort_phases(omp, seq, bw, out):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "omp-sort"])
+    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "gpu-sort-v1", "omp-sort"])
     ap.add_argument("--dir", help="CSV folder (default results/<plot name with _>)")
     ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
                     help="CPU baselines for gpu-merge")
@@ -723,6 +870,11 @@ def main():
         plot_sort_time(gpu, seq, args.out)
         plot_sort_rounds(gpu, rnd, bw, args.out)
         names = ("gpu_sort_time", "gpu_sort_rounds")
+    elif args.plot == "gpu-sort-v1":
+        gpu, rnd = v1_rows(args.dir or os.path.join(ROOT, "results", "gpu_sort_v1"))
+        plot_v1_time(gpu, rnd, args.out)
+        plot_v1_phases(gpu, rnd, args.out)
+        names = ("gpu_sort_v1_time", "gpu_sort_v1_phases")
     elif args.plot == "omp-sort":
         omp, seq = omp_sort_rows(args.dir or os.path.join(ROOT, "results", "omp_sort"))
         bw = load(args.omp_dir)
