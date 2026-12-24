@@ -163,6 +163,9 @@ by Rusbel Danilo Jaramillo, Juan Camilo Marín and Juan Miguel Páez Tatis: CREW
 and CREW MERGE in OpenMP on the Spotify data. This repository is an independent rewrite and extension by
 Juan Miguel Páez Tatis. The algorithms are from S. G. Akl's work on parallel algorithms.
 
+I built it with Claude Code as a coding assistant: I wrote the plan and specification ([CLAUDE.md](CLAUDE.md),
+[ROADMAP.md](ROADMAP.md)), set the correctness and benchmarking rules, and reviewed, tested and committed every change.
+
 Data: [Airline delay and cancellation data, 2009–2018](https://www.kaggle.com/datasets/yuanyuwendymu/airline-delay-and-cancellation-data-2009-2018)
 and [Spotify Charts](https://www.kaggle.com/datasets/dhruvildave/spotify-charts), both from Kaggle.
 

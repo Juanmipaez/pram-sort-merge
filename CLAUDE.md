@@ -25,7 +25,6 @@ The working plan is in `ROADMAP.md`. Work through it one milestone at a time.
   and **propose** a commit message (imperative, English, ≤ 72 chars). Then wait.
   Give it as one ready-to-paste block: a `git add <explicit paths>` line (never `-A` or `.`;
   only the files of that commit) followed by `git commit -m "<message>"`.
-  CLAUDE.md and ROADMAP.md are in `.git/info/exclude`: never include them.
 - Never commit data, the `reference/` folder, or the course statements. `data/` stays out of git.
 - **Never invent numbers.** Every number in the README or docs must come from `results/` files produced on this machine,
   or be clearly labelled as a course baseline (below).
