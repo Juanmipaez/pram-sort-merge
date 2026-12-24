@@ -6,6 +6,11 @@
     .venv/bin/python bench/plot.py gpu-sort-v1 [--dir results/gpu_sort_v1] [--out docs/img]
     .venv/bin/python bench/plot.py omp-sort [--dir results/omp_sort] [--out docs/img]
     .venv/bin/python bench/plot.py gpu-libsort [--dir results/gpu_libsort] [--out docs/img]
+    .venv/bin/python bench/plot.py summary [--results results] [--out docs/img]
+    .venv/bin/python bench/plot.py all [--results results] [--out docs/img]
+
+--results changes the folder every default CSV folder is under (for a rerun of
+bench/run_benchmarks.py into another folder). "all" draws every plot below.
 
 omp-scaling (ROADMAP M4, data from bench/sweep_omp_scaling.sh):
   omp_merge_speedup.png  CREW MERGE speedup over SEQUENTIAL MERGE vs threads
@@ -49,6 +54,17 @@ from results/omp_sort):
   gpu_libsort.png  GPU kernel time vs n for CREW SORT and the library sorts, and
                    the speedup over MERGESORT of every method at 60.4 M keys
                    (GPU with copies), on the flights and on random keys
+
+summary (ROADMAP M9, from results/{omp_sort,gpu_libsort,omp_scaling,gpu_merge}):
+  summary_time.png     every method's time vs n, log-log, end to end (GPU with
+                       copies; dotted: the CUDA CREW algorithm's kernels alone):
+                       left, sorting the first n flights; right, merging n = r + s
+                       random keys (hollow markers: Spotify A + B)
+  summary_speedup.png  the same series as speedups over the fastest sequential
+                       method at the same n (sort: MERGESORT or QUICKSORT; merge:
+                       the faster SEQUENTIAL MERGE variant)
+Parallel methods are the fastest configuration measured at each n (OpenMP: any
+thread count and placement; GPU merge: any launch; GPU sorts: M8's launches).
 """
 import argparse
 import glob
@@ -95,6 +111,8 @@ def load(folder):
     frames = []
     for path in sorted(glob.glob(os.path.join(folder, "*.csv"))):
         df = pd.read_csv(path)
+        if "check" not in df.columns:   # not timed runs (gpu_sort/balance.csv, bench/crew_balance.py)
+            continue
         df["config"] = os.path.splitext(os.path.basename(path))[0]
         frames.append(df)
     if not frames:
@@ -945,54 +963,274 @@ def plot_libsort(gpu, omp, seq, out):
     plt.close(fig)
 
 
+# --- summary (M9) -------------------------------------------------------------
+
+SUMMARY_SORTS = [  # (variant or key, label, color, marker, line style)
+    ("mergesort", "MERGESORT, 1 P-core", "#666666", ".", "--"),
+    ("quicksort", "QUICKSORT, 1 P-core", "#b3b3b3", ".", "-."),
+    ("omp", "OpenMP CREW SORT, fastest p", "#f47230", "s", "-"),
+    ("crew-sort", "CUDA CREW SORT v0", "#257de0", "o", "-"),
+    ("crew-sort-shared-net", "CUDA CREW SORT shared-net", "#ee7fac", "v", "-"),
+    ("cub-merge", "CUB DeviceMergeSort", "#008a17", "P", "-"),
+    ("cub-radix", "CUB DeviceRadixSort", "#00b894", "^", "-"),
+]
+SUMMARY_MERGES = [  # (key, label, color, marker, line style)
+    ("seq", "SEQUENTIAL MERGE, 1 P-core", "#666666", ".", "--"),
+    ("omp", "OpenMP CREW MERGE, fastest p", "#f47230", "s", "-"),
+    ("cuda", "CUDA CREW MERGE", "#257de0", "o", "-"),
+]
+KERNELS_ONLY = ":"   # line style of the GPU kernels-only series (marker: diamond)
+
+
+def fastest(rows, by, col):
+    """For each value of by, the row with the smallest col."""
+    return rows.loc[rows.groupby(by)[col].idxmin()].sort_values(by)
+
+
+def summary_sorts(results):
+    """{key: rows by n} on the flights, end to end ("ms") and, for the GPU,
+    kernels only ("kernel_ms"); "copies": h2d + d2h alone (from the radix rows)."""
+    gpu, omp, seq = libsort_rows(os.path.join(results, "gpu_libsort"),
+                                 os.path.join(results, "omp_sort"))
+    gpu, omp, seq = gpu[gpu["flights"]], omp[omp["flights"]], seq[seq["flights"]]
+    out = {}
+    for v in ("mergesort", "quicksort"):
+        out[v] = seq[seq["variant"] == v].assign(ms=lambda d: d["median_ms"]).sort_values("n")
+    out["omp"] = fastest(omp, "n", "median_ms").assign(ms=lambda d: d["median_ms"])
+    for v in ("crew-sort", "crew-sort-shared-net", "cub-merge", "cub-radix"):
+        out[v] = gpu[gpu["variant"] == v].assign(ms=lambda d: d["total_ms"]).sort_values("n")
+    r = out["cub-radix"]
+    out["copies"] = r.assign(ms=r["h2d_ms"] + r["d2h_ms"])
+    out["base"] = fastest(seq, "n", "median_ms").assign(ms=lambda d: d["median_ms"])
+    return out
+
+
+def summary_merges(results):
+    """{(key, source): rows by n}: random keys and Spotify A + B, end to end
+    ("ms"); "cuda" also has kernel_ms (each the fastest launch for that column);
+    "copies": h2d + d2h at the fastest end-to-end launch."""
+    cpu = load(os.path.join(results, "omp_scaling"))
+    gpu = load(os.path.join(results, "gpu_merge"))
+    seq = cpu[(cpu["implementation"] == "seq") & cpu["variant"].str.startswith("merge-")]
+    crew = gpu[gpu["variant"] == "crew-merge"]
+    out = {}
+    for source in ("random", "spotify"):
+        s = fastest(seq[seq["source"] == source], "n", "median_ms")
+        out[("seq", source)] = s.assign(ms=s["median_ms"])
+        out[("base", source)] = out[("seq", source)]
+        o = cpu[(cpu["implementation"] == "omp") & (cpu["source"] == source)]
+        out[("omp", source)] = fastest(o, "n", "median_ms").assign(ms=lambda d: d["median_ms"])
+        c = crew[crew["source"] == source]
+        t = fastest(c, "n", "total_ms")
+        out[("cuda", source)] = t.assign(ms=t["total_ms"])
+        out[("cuda-kernels", source)] = fastest(c, "n", "kernel_ms").assign(ms=lambda d: d["kernel_ms"])
+        out[("copies", source)] = t.assign(ms=t["h2d_ms"] + t["d2h_ms"])
+    return out
+
+
+def size_axis(ax, sizes):
+    ax.set_xscale("log")
+    ax.set_xticks(sizes, [size_label(m) for m in sizes])
+    ax.minorticks_off()
+
+
+def log_ticks(ax, lo, hi):
+    ticks = [m * 10**e for e in range(-2, 6) for m in (1, 2, 5) if lo <= m * 10**e <= hi]
+    ax.set_yticks(ticks, [f"{t:g}" for t in ticks])
+    ax.minorticks_off()
+
+
+def end_labels(ax, items, gap=1.13):
+    """Labels right of each series' last point, (x, y, text, color), moved apart
+    on a log y axis so that neighbours are at least a factor gap apart."""
+    items = sorted(items, key=lambda t: t[1])
+    ys = [t[1] for t in items]
+    for i in range(1, len(ys)):
+        ys[i] = max(ys[i], ys[i - 1] * gap)
+    for (x, y, text, color), ya in zip(items, ys):
+        ax.annotate(text, (x, y), xytext=(x * 1.1, ya), textcoords="data", va="center",
+                    fontsize=8, color=color)
+
+
+def speedup(rows, base):
+    """rows joined with base on n: (n, base ms / ms), only where both exist."""
+    j = rows[["n", "ms"]].merge(base[["n", "ms"]], on="n", suffixes=("", "_base"))
+    return j["n"], j["ms_base"] / j["ms"]
+
+
+def plot_summary_time(sorts, merges, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(13, 5.2))
+    for key, label, color, marker, ls in SUMMARY_SORTS:
+        r = sorts[key]
+        ax0.plot(r["n"], r["ms"], color=color, marker=marker, ms=5, ls=ls, label=label)
+    r = sorts["crew-sort-shared-net"]
+    ax0.plot(r["n"], r["kernel_ms"], color="#ee7fac", marker="D", ms=4, ls=KERNELS_ONLY, lw=1.5,
+             label="CUDA CREW SORT shared-net, kernels only")
+    r = sorts["copies"]
+    ax0.plot(r["n"], r["ms"], color=CEILING, ls="--", lw=1.2, label="PCIe copies alone (h2d + d2h)")
+    size_axis(ax0, sorted(sorts["mergesort"]["n"].unique()))
+    ax0.set_yscale("log")
+    log_ticks(ax0, 0.1, 5000)
+    ax0.set_ylim(0.02, 6000)
+    ax0.set_xlabel("n (first n flights)")
+    ax0.set_ylabel("median time (ms, log scale)")
+    ax0.set_title("Sorting the flights by arrival delay", loc="left")
+    ax0.legend(loc="lower right", fontsize=8)
+
+    for key, label, color, marker, ls in SUMMARY_MERGES:
+        r = merges[(key, "random")]
+        ax1.plot(r["n"], r["ms"], color=color, marker=marker, ms=5, ls=ls, label=label)
+        s = merges[(key, "spotify")]
+        ax1.plot(s["n"], s["ms"], color=color, marker="o" if marker == "." else marker, ms=7,
+                 ls="none", mfc="white")
+    r, s = merges[("cuda-kernels", "random")], merges[("cuda-kernels", "spotify")]
+    ax1.plot(r["n"], r["ms"], color="#257de0", marker="D", ms=4, ls=KERNELS_ONLY, lw=1.5,
+             label="CUDA CREW MERGE, kernels only")
+    ax1.plot(s["n"], s["ms"], color="#257de0", marker="D", ms=6, ls="none", mfc="white")
+    r = merges[("copies", "random")]
+    ax1.plot(r["n"], r["ms"], color=CEILING, ls="--", lw=1.2, label="PCIe copies alone (h2d + d2h)")
+    ax1.plot([], [], color=TEXT2, marker="o", ms=7, ls="none", mfc="white",
+             label="hollow markers: Spotify A + B (real data)")
+    size_axis(ax1, sorted(merges[("seq", "random")]["n"].unique()))
+    ax1.set_yscale("log")
+    log_ticks(ax1, 0.05, 1000)
+    ax1.set_xlabel("n = r + s (lines: random keys)")
+    ax1.set_title("Merging two sorted lists", loc="left")
+    ax1.legend(loc="upper left", fontsize=8)
+    fig.suptitle("Every method, end to end (data starts and ends in host memory): "
+                 "Core Ultra 9 275HX + RTX 5070 Laptop", x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "summary_time.png"))
+    plt.close(fig)
+
+
+def plot_summary_speedup(sorts, merges, out):
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(13, 5.2))
+    kernels = sorts["crew-sort-shared-net"].assign(ms=lambda d: d["kernel_ms"])
+    series = [(sorts[k], label, color, marker, ls) for k, label, color, marker, ls in SUMMARY_SORTS[2:]]
+    series.append((kernels, "CUDA CREW SORT shared-net, kernels only", "#ee7fac", "D", KERNELS_ONLY))
+    labels = []
+    for rows, label, color, marker, ls in series:
+        n, x = speedup(rows, sorts["base"])
+        ax0.plot(n, x, color=color, marker=marker, ms=4 if ls == KERNELS_ONLY else 5, ls=ls,
+                 lw=1.5 if ls == KERNELS_ONLY else 2, label=label)
+        labels.append((n.iloc[-1], x.iloc[-1], f"{x.iloc[-1]:.1f}x", color))
+    end_labels(ax0, labels)
+    base = sorts["base"]
+    names = sorted(base["variant"].unique())
+    size_axis(ax0, sorted(base["n"].unique()))
+    ax0.set_yscale("log")
+    log_ticks(ax0, 5, 200)
+    ax0.set_ylim(5, 250)
+    ax0.set_xlabel("n (first n flights)")
+    ax0.set_ylabel("speedup over the fastest sequential method (log scale)")
+    ax0.set_title(f"Sort: over {' / '.join(v.upper() for v in names)} on 1 P-core, same n",
+                  loc="left")
+    ax0.legend(loc="upper left", fontsize=8)
+
+    labels = []
+    merge_series = SUMMARY_MERGES[1:] + [
+        ("cuda-kernels", "CUDA CREW MERGE, kernels only", "#257de0", "D", KERNELS_ONLY)]
+    for key, label, color, marker, ls in merge_series:
+        thin = ls == KERNELS_ONLY
+        n, x = speedup(merges[(key, "random")], merges[("base", "random")])
+        ax1.plot(n, x, color=color, marker=marker, ms=4 if thin else 5, ls=ls, lw=1.5 if thin else 2,
+                 label=label)
+        labels.append((n.iloc[-1], x.iloc[-1], f"{x.iloc[-1]:.2g}x", color))
+        n, x = speedup(merges[(key, "spotify")], merges[("base", "spotify")])
+        ax1.plot(n, x, color=color, marker=marker, ms=6 if thin else 7, ls="none", mfc="white")
+    end_labels(ax1, labels)
+    ax1.plot([], [], color=TEXT2, marker="o", ms=7, ls="none", mfc="white",
+             label="hollow markers: Spotify A + B (real data)")
+    size_axis(ax1, sorted(merges[("base", "random")]["n"].unique()))
+    ax1.set_yscale("log")
+    log_ticks(ax1, 0.5, 100)
+    ax1.set_ylim(0.5, 120)
+    ax1.axhline(1, color=CEILING, lw=1, ls="--", zorder=0)
+    ax1.annotate("as fast as sequential", (1, 1), xycoords=("axes fraction", "data"),
+                 xytext=(-3, -3), textcoords="offset points", ha="right", va="top",
+                 fontsize=8, color=TEXT2)
+    ax1.set_xlabel("n = r + s (lines: random keys)")
+    ax1.set_title("Merge: over the faster SEQUENTIAL MERGE on 1 P-core, same input", loc="left")
+    ax1.legend(loc="upper right", fontsize=8)
+    for ax in (ax0, ax1):
+        lo, hi = ax.get_xlim()
+        ax.set_xlim(lo, hi * 1.5)   # room for the end labels
+    fig.suptitle("Speedups, end to end (GPU with copies) unless marked kernels only",
+                 x=0.01, ha="left", color=TEXT)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "summary_speedup.png"))
+    plt.close(fig)
+
+
+# --- main ----------------------------------------------------------------------
+
+PLOTS = ["omp-scaling", "gpu-merge", "gpu-sort", "gpu-sort-v1", "omp-sort", "gpu-libsort", "summary"]
+
+
+def make(plot, folder, results, omp_dir, out):
+    """Draw one plot from the CSVs in folder (default: results/<plot with _>);
+    returns the names of the files written to out."""
+    folder = folder or os.path.join(results, plot.replace("-", "_"))
+    if plot == "omp-scaling":
+        df = load(folder)
+        plot_speedup(df, out)
+        plot_gbps(df, out)
+        plot_sizes(df, out)
+        return ("omp_merge_speedup", "omp_merge_gbps", "omp_merge_sizes")
+    if plot == "gpu-merge":
+        gpu = load(folder)
+        omp = load(omp_dir)
+        plot_gpu_time(gpu, omp, out)
+        plot_gpu_gbps(gpu, out)
+        plot_gpu_breakdown(gpu, omp, out)
+        return ("gpu_merge_time", "gpu_merge_gbps", "gpu_merge_breakdown")
+    if plot == "gpu-sort":
+        gpu, rnd, seq = sort_rows(folder)
+        bw = load(os.path.join(results, "gpu_merge"))
+        plot_sort_time(gpu, seq, out)
+        plot_sort_rounds(gpu, rnd, bw, out)
+        return ("gpu_sort_time", "gpu_sort_rounds")
+    if plot == "gpu-sort-v1":
+        gpu, rnd = v1_rows(folder)
+        plot_v1_time(gpu, rnd, out)
+        plot_v1_phases(gpu, rnd, out)
+        return ("gpu_sort_v1_time", "gpu_sort_v1_phases")
+    if plot == "omp-sort":
+        omp, seq = omp_sort_rows(folder)
+        bw = load(omp_dir)
+        plot_omp_sort_speedup(omp, seq, out)
+        plot_omp_sort_phases(omp, seq, bw, out)
+        return ("omp_sort_speedup", "omp_sort_phases")
+    if plot == "gpu-libsort":
+        gpu, omp, seq = libsort_rows(folder, os.path.join(results, "omp_sort"))
+        plot_libsort(gpu, omp, seq, out)
+        return ("gpu_libsort",)
+    # summary: reads several folders under results/, so no --dir
+    sorts, merges = summary_sorts(results), summary_merges(results)
+    plot_summary_time(sorts, merges, out)
+    plot_summary_speedup(sorts, merges, out)
+    return ("summary_time", "summary_speedup")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("plot", choices=["omp-scaling", "gpu-merge", "gpu-sort", "gpu-sort-v1", "omp-sort",
-                                     "gpu-libsort"])
-    ap.add_argument("--dir", help="CSV folder (default results/<plot name with _>)")
-    ap.add_argument("--omp-dir", default=os.path.join(ROOT, "results", "omp_scaling"),
-                    help="CPU baselines for gpu-merge")
+    ap.add_argument("plot", choices=PLOTS + ["all"])
+    ap.add_argument("--results", default=os.path.join(ROOT, "results"),
+                    help="the folder every default CSV folder is under (default results/)")
+    ap.add_argument("--dir", help="CSV folder (default <results>/<plot name with _>; not with all)")
+    ap.add_argument("--omp-dir", help="CPU baselines for gpu-merge and the CPU copy ceiling "
+                                      "for omp-sort (default <results>/omp_scaling)")
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "img"))
     args = ap.parse_args()
+    if args.dir and args.plot in ("all", "summary"):
+        ap.error(f"--dir does not apply to {args.plot}; use --results")
     style()
     os.makedirs(args.out, exist_ok=True)
-    if args.plot == "omp-scaling":
-        df = load(args.dir or args.omp_dir)
-        plot_speedup(df, args.out)
-        plot_gbps(df, args.out)
-        plot_sizes(df, args.out)
-        names = ("omp_merge_speedup", "omp_merge_gbps", "omp_merge_sizes")
-    elif args.plot == "gpu-sort":
-        gpu, rnd, seq = sort_rows(args.dir or os.path.join(ROOT, "results", "gpu_sort"))
-        bw = load(os.path.join(ROOT, "results", "gpu_merge"))
-        plot_sort_time(gpu, seq, args.out)
-        plot_sort_rounds(gpu, rnd, bw, args.out)
-        names = ("gpu_sort_time", "gpu_sort_rounds")
-    elif args.plot == "gpu-sort-v1":
-        gpu, rnd = v1_rows(args.dir or os.path.join(ROOT, "results", "gpu_sort_v1"))
-        plot_v1_time(gpu, rnd, args.out)
-        plot_v1_phases(gpu, rnd, args.out)
-        names = ("gpu_sort_v1_time", "gpu_sort_v1_phases")
-    elif args.plot == "omp-sort":
-        omp, seq = omp_sort_rows(args.dir or os.path.join(ROOT, "results", "omp_sort"))
-        bw = load(args.omp_dir)
-        plot_omp_sort_speedup(omp, seq, args.out)
-        plot_omp_sort_phases(omp, seq, bw, args.out)
-        names = ("omp_sort_speedup", "omp_sort_phases")
-    elif args.plot == "gpu-libsort":
-        gpu, omp, seq = libsort_rows(args.dir or os.path.join(ROOT, "results", "gpu_libsort"),
-                                     os.path.join(ROOT, "results", "omp_sort"))
-        plot_libsort(gpu, omp, seq, args.out)
-        names = ("gpu_libsort",)
-    else:
-        gpu = load(args.dir or os.path.join(ROOT, "results", "gpu_merge"))
-        omp = load(args.omp_dir)
-        plot_gpu_time(gpu, omp, args.out)
-        plot_gpu_gbps(gpu, args.out)
-        plot_gpu_breakdown(gpu, omp, args.out)
-        names = ("gpu_merge_time", "gpu_merge_gbps", "gpu_merge_breakdown")
-    for name in names:
-        print(os.path.join(args.out, name + ".png"))
+    omp_dir = args.omp_dir or os.path.join(args.results, "omp_scaling")
+    for plot in PLOTS if args.plot == "all" else [args.plot]:
+        for name in make(plot, args.dir, args.results, omp_dir, args.out):
+            print(os.path.join(args.out, name + ".png"))
 
 
 if __name__ == "__main__":

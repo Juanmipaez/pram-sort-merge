@@ -20,6 +20,8 @@ The key format is described in [docs/keys.md](docs/keys.md).
 
 ## Results so far
 
+All results, two summary plots and the final table: [docs/results.md](docs/results.md).
+
 - [CREW MERGE on 24 CPU cores (OpenMP)](docs/omp_scaling.md): memory-bandwidth bound from ~8 threads;
   3.95× over SEQUENTIAL MERGE on 200 M random keys, 2.52× on the Spotify merge.
 
