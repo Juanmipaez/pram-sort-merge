@@ -75,9 +75,9 @@ to their place for that digit. That is 8 passes, each reading and writing 8 byte
 the histogram read: **136 bytes per key**, fixed, whatever the order of the input.
 
 At the GPU's copy bandwidth (341 GB/s, the probe on 381 MiB arrays in `results/gpu_merge/bandwidth.csv`,
-as in M6), 136 bytes × 60,435,613 keys take at least **24.10 ms**. CUB's fastest runs take
-24.85 ms: **97% of the floor**. The median (32.0 ms) is that same floor at the lower memory clock (see
-below). There is almost nothing left to gain: the sort is limited only by moving the keys.
+as in M6; the same probe on 461 MiB arrays, `results/gpu_libsort/bandwidth.csv`, gives 340.4 GB/s),
+136 bytes × 60,435,613 keys take at least **24.10 ms**. CUB's fastest runs take 24.85 ms:
+**97% of the floor**. The median (32.0 ms) is that same floor at the lower memory clock (see below). There is almost nothing left to gain: the sort is limited only by moving the keys.
 
 A comparison-based merge sort moves the keys more often. CUB's merge sort first sorts tiles of
 2,048 keys (256 threads × 8 keys) inside each block, then merges pairs of sorted runs until one is
@@ -170,7 +170,7 @@ slower in other ways:
 | CUB merge sort | 52.3 ms (fastest run 49.7) | 50.46 ms |
 | CREW SORT `shared-net` | 83.07 ms | 96.20 ms |
 | CREW SORT v0 | 111.1 ms | 147.9 ms |
-| GPU copy bandwidth, 461 MiB arrays | 341 GB/s (M5, 381 MiB) | 317 GB/s |
+| GPU copy bandwidth, 461 MiB arrays | 340 GB/s | 317 GB/s |
 
 Locked, the radix sort is 2.5% slower than its fastest run at default clocks, and CREW SORT is 16–33%
 slower than its default-clock medians. We don't know why. nvidia-smi reports the "Reliability" clock-event reason under the lock,
@@ -188,7 +188,8 @@ machine behaves out of the box. The conclusions hold at every setting measured:
 - `bench/sweep_gpu_libsort.sh` (parts `libs`, `bandwidth`, `crew`; about 2 minutes). It first wakes the
   GPU and the PCIe link with a short bandwidth run (on a dry run the first copies were 8× slower
   than all later ones). The charger is checked before every call. The `bandwidth` part was added
-  after the default-clock run, so `results/gpu_libsort/` has no `bandwidth.csv`. The floors above use M5's probe, as M6 and M7 did.
+  after the default-clock run and ran on its own the next day (2026-12-24, same settings, memory clock
+  at 12001 MHz under load). The floors above use M5's probe, as M6 and M7 did; the two probes differ by 0.2%.
 - Inputs: the first 1, 4, 10 and 25 M flights in file order and all 60,435,613, plus the first
   60,435,613 keys of `data/synthetic/random_a_100M.u64` (seed 11, the same file as M5–M7).
 - GPU timing as in M6: `cudaEvent`s around the h2d copy, the sort and the d2h copy, keys in

@@ -112,9 +112,9 @@ Why radix sort wins, and what CREW SORT does well: [gpu_libsort.md](gpu_libsort.
 - **GPU memory clock.** At default driver settings the memory clock switches between 12001, 11001 and
   9001 MHz from one run to the next, so the bandwidth-bound GPU sorts have levels. Medians at default
   clocks are reported ([gpu_libsort.md](gpu_libsort.md#the-memory-clock)).
-- **No `results/gpu_libsort/bandwidth.csv`.** That part was added to the M8 sweep after its run. The GPU copy
-  floors come from M5's probe (`results/gpu_merge/bandwidth.csv`), so `bench/run_benchmarks.py status`
-  lists the part as missing.
+- **GPU copy floors.** They come from M5's probe (`results/gpu_merge/bandwidth.csv`, 341 GB/s on 381 MiB arrays).
+  `results/gpu_libsort/bandwidth.csv` was added to the M8 sweep later and ran on its own a day after the sorts;
+  it gives 340.4 GB/s on 461 MiB arrays, so the floors don't change.
 - The GPU sorts and the OpenMP sort cover the first 1, 4, 10 and 25 M flights and all 60.4 M. The merges cover
   1, 4, 20, 50 and 200 M random keys (n = r + s), plus the Spotify merge at 1 M, 4 M and the full 20.3 M.
 
