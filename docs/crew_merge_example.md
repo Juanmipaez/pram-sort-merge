@@ -12,6 +12,9 @@ build/omp merge branchless data/example/a.u64 data/example/b.u64 --threads 3 --t
 build/omp merge branchless data/example/a.u64 data/example/b.u64 --threads 4 --trace
 ```
 
+To watch the same run step by step, open [`viz/index.html`](../viz/index.html) in a browser
+(it embeds both traces, written with `--trace-json`).
+
 ## The 20 rows
 
 A key is printed as `value#index`: the streams, and the row the key came from (A's rows are 0–9,

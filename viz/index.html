@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CREW MERGE, step by step</title>
+<!--
+  A static page that replays a CREW MERGE trace (Akl's CREW MERGE, as specified
+  in CLAUDE.md and implemented in src/crew_merge_omp.c / src/crew_merge_cuda.cu).
+  It computes nothing itself: every pivot, V entry, Q(i) and key of C comes from
+  a JSON trace written by `build/omp merge ... --trace-json PATH` or
+  `build/cuda merge ... --trace-json PATH` (format: src/crew_trace.h).
+  The examples below are embedded by viz/build.py; "Load trace" opens any other.
+  URL hash: #trace=<id or number>&step=<n> opens a given trace and step.
+-->
+<style>
+:root {
+  color-scheme: light;
+  --surface: #ffffff;
+  --surface-2: #f6f6f4;
+  --cell: #ffffff;
+  --line: #d9d9d6;
+  --line-strong: #a9a9a5;
+  --text: #191919;
+  --text-2: #666666;
+  --accent: #191919;
+  --p1: #257de0; --p2: #f47230; --p3: #00b894; --p4: #f2a600;
+  --p5: #ee7fac; --p6: #008a17; --p7: #6a4ce2; --p8: #ec4647;
+  --alt1: #8a8a86; --alt2: #c4c4c0;
+  --tint: 20%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --surface: #191919; --surface-2: #222221; --cell: #202020;
+    --line: #3a3a38; --line-strong: #5c5c59;
+    --text: #efefef; --text-2: #9c9c9c; --accent: #efefef;
+    --p1: #338ced; --p2: #e76624; --p3: #00a888; --p4: #d28e05;
+    --p5: #e24d8b; --p6: #0aac23; --p7: #9887ef; --p8: #eb6263;
+    --alt1: #8a8a86; --alt2: #55554f;
+    --tint: 30%;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #191919; --surface-2: #222221; --cell: #202020;
+  --line: #3a3a38; --line-strong: #5c5c59;
+  --text: #efefef; --text-2: #9c9c9c; --accent: #efefef;
+  --p1: #338ced; --p2: #e76624; --p3: #00a888; --p4: #d28e05;
+  --p5: #e24d8b; --p6: #0aac23; --p7: #9887ef; --p8: #eb6263;
+  --alt1: #8a8a86; --alt2: #55554f;
+  --tint: 30%;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--surface); }
+body {
+  margin: 0; color: var(--text); background: var(--surface);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.wrap { max-width: 1240px; margin: 0 auto; padding: 28px 24px 48px; }
+header h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+header p { margin: 0; color: var(--text-2); max-width: 820px; }
+code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; }
+
+.bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  margin: 22px 0 14px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.bar .grow { flex: 1; }
+select, button, .file {
+  font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 6px; padding: 5px 10px; cursor: pointer;
+}
+select { max-width: 420px; }
+button:hover, .file:hover, select:hover { border-color: var(--text-2); }
+button:focus-visible, select:focus-visible, .file:focus-within { outline: 2px solid var(--p1); outline-offset: 1px; }
+button:disabled { opacity: 0.4; cursor: default; }
+.file input { display: none; }
+.transport { display: flex; gap: 6px; }
+.transport button { min-width: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.transport svg { display: block; }
+#play { min-width: 74px; }
+.speed { color: var(--text-2); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.speed input { width: 90px; }
+
+.about { color: var(--text-2); margin: 0 0 14px; max-width: 900px; }
+.explain {
+  background: var(--surface-2); border-radius: 8px; padding: 14px 18px; margin-bottom: 18px;
+  min-height: 112px;
+}
+.explain .where { font-size: 13px; color: var(--text-2); margin-bottom: 2px; }
+.explain h2 { font-size: 18px; margin: 0 0 6px; }
+.explain p { margin: 0 0 6px; max-width: 980px; }
+.explain p:last-child { margin-bottom: 0; }
+.explain .list { columns: 2 300px; column-gap: 28px; margin: 4px 0 0; padding: 0; list-style: none; }
+.explain .list li { break-inside: avoid; }
+.chip {
+  display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px;
+  vertical-align: baseline; background-color: var(--pc); background-image: var(--tex, none);
+}
+
+.progress { display: flex; gap: 3px; margin: 0 0 12px; }
+.progress span {
+  flex: 1; height: 4px; border-radius: 2px; background: var(--line); cursor: pointer;
+}
+.progress span.done { background: var(--line-strong); }
+.progress span.now { background: var(--text); }
+
+#stage { position: relative; overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; }
+#canvas { position: relative; }
+.rowlabel {
+  position: absolute; left: 0; width: 64px; font-weight: 600; font-size: 15px;
+  display: flex; flex-direction: column; justify-content: center;
+}
+.rowlabel small { font-weight: 400; color: var(--text-2); font-size: 12px; }
+.idx {
+  position: absolute; font-size: 11px; line-height: 12px; color: var(--text-2); text-align: center;
+  font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.cell {
+  position: absolute; left: 0; top: 0;
+  border: 1px solid var(--line-strong); border-radius: 4px; background: var(--cell);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums; font-size: 12px; line-height: 1.15; overflow: hidden;
+  transition: transform 520ms cubic-bezier(.3,.7,.2,1), opacity 380ms ease, background-color 300ms, border-color 300ms;
+  will-change: transform;
+}
+/* Stripes for processors past the eighth: the hue on tinted cells, the surface on solid chips. */
+.cell { --stripe: color-mix(in srgb, var(--pc) 60%, transparent); }
+.chip, .seglabel i { --stripe: color-mix(in srgb, var(--surface) 70%, transparent); }
+.cell .val { font-weight: 600; white-space: nowrap; }
+.cell .ix { font-size: 10px; color: var(--text-2); white-space: nowrap; }
+.cell.tiny .val, .cell.tiny .ix { display: none; }
+.cell.owned { background-color: color-mix(in srgb, var(--pc) var(--tint), var(--cell)); background-image: var(--tex, none); border-color: var(--pc); }
+.cell.used { opacity: 0.38; }
+.cell.pivot { border: 2px solid var(--accent); }
+.cell.now { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--pc); z-index: 3; }
+.cell.vcell { border-style: solid; }
+.cell.vcell.split { border-width: 2px; border-color: var(--accent); }
+.cell.ccell { border-color: var(--pc); background-color: color-mix(in srgb, var(--pc) var(--tint), var(--cell)); background-image: var(--tex, none); }
+.cell.ccell::after, .cell.owned::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--pc);
+}
+.cell.hl { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); z-index: 4; }
+
+.slot { position: absolute; border: 1px dashed var(--line-strong); border-radius: 4px; }
+.seg {
+  position: absolute; border: 2px dashed var(--pc); border-radius: 6px; pointer-events: none;
+  transition: opacity 300ms;
+}
+.seglabel {
+  position: absolute; font-size: 12px; font-weight: 600; white-space: nowrap;
+  pointer-events: none; transition: opacity 300ms;
+}
+.seglabel i { font-style: normal; display: inline-block; width: 9px; height: 9px; border-radius: 2px; background-color: var(--pc); background-image: var(--tex, none); margin-right: 4px; }
+.cell.thin { border-radius: 1px; border-width: 0; }
+.cell.thin.pivot, .cell.thin.split { border-width: 1px; }
+.tag {
+  position: absolute; font-size: 11px; font-weight: 600; text-align: center; white-space: nowrap;
+  transition: opacity 300ms; pointer-events: none;
+}
+.qmark {
+  position: absolute; width: 0; border-left: 2px solid var(--pc); transition: opacity 300ms; pointer-events: none;
+}
+.qlabel {
+  position: absolute; font-size: 11px; white-space: nowrap; transition: opacity 300ms; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.hidden { opacity: 0 !important; pointer-events: none; }
+
+table { border-collapse: collapse; margin-top: 22px; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 600; color: var(--text-2); font-size: 13px; }
+tr.hl td { background: var(--surface-2); }
+.tablewrap { overflow-x: auto; }
+
+#tip {
+  position: fixed; z-index: 20; pointer-events: none; max-width: 340px;
+  background: var(--text); color: var(--surface); border-radius: 6px; padding: 7px 10px;
+  font-size: 13px; line-height: 1.4; opacity: 0; transition: opacity 120ms;
+}
+#tip b { font-weight: 600; }
+#tip .d { opacity: 0.75; }
+
+footer { margin-top: 30px; color: var(--text-2); font-size: 13px; }
+footer p { margin: 4px 0; }
+.ok { font-weight: 600; color: var(--text); }
+.drop { outline: 3px dashed var(--p1); outline-offset: -12px; }
+.keys { color: var(--text-2); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { .cell, .seg, .tag, .qmark, .qlabel { transition: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>CREW MERGE, step by step</h1>
+  <p>S. G. Akl's CREW MERGE merges two sorted lists A and B with p processors that may all read the same memory.
+  Each processor finds where its share of the work starts with a few binary searches, then merges its own piece
+  with no further coordination. This page replays one real run, recorded by the C program.</p>
+</header>
+
+<div class="bar">
+  <select id="pick" aria-label="Example"></select>
+  <label class="file" title="A JSON file written by build/omp merge ... --trace-json PATH">Load trace…<input id="file" type="file" accept=".json,application/json"></label>
+  <span class="grow"></span>
+  <div class="transport">
+    <button id="first" title="First step (Home)" aria-label="First step"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><rect x="2" y="2" width="2" height="10"/><path d="M12 2v10L5 7z"/></svg></button>
+    <button id="prev" title="Previous step (←)" aria-label="Previous step"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><path d="M11 2v10L4 7z"/></svg></button>
+    <button id="play" title="Play / pause (space)"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><path d="M3 2v10l8-5z"/></svg>Play</button>
+    <button id="next" title="Next step (→)" aria-label="Next step"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><path d="M3 2v10l7-5z"/></svg></button>
+    <button id="last" title="Last step (End)" aria-label="Last step"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><path d="M2 2v10l7-5z"/><rect x="10" y="2" width="2" height="10"/></svg></button>
+  </div>
+  <label class="speed">speed <input id="speed" type="range" min="0" max="4" step="1" value="2"></label>
+</div>
+
+<p class="about" id="about"></p>
+<div class="progress" id="progress"></div>
+<div class="explain" aria-live="polite">
+  <div class="where" id="where"></div>
+  <h2 id="steptitle"></h2>
+  <div id="steptext"></div>
+</div>
+
+<div id="stage"><div id="canvas"></div></div>
+
+<div class="tablewrap"><table id="procs"></table></div>
+
+<footer>
+  <p id="cmd"></p>
+  <p>Positions are 1-based, as in the course notes: a<sub>x</sub>, b<sub>y</sub>, c<sub>k</sub>, V[k]. Every key is a
+  64-bit value: its value in the high 32 bits and its original row in the low 32 bits, so equal values are ordered
+  by row and all keys are distinct (<code>docs/keys.md</code>). Keys: ← → step, space play, Home / End.</p>
+  <p>Part of <code>pram-sort-merge</code>. Other runs: <code>build/omp merge branchless A.u64 B.u64 --threads P --trace-json run.json</code>,
+  then “Load trace…”.</p>
+</footer>
+</div>
+<div id="tip"></div>
+
+<!-- traces:begin -->
+<script type="application/json" id="traces">[{"format":"crew-merge-trace","version":1,"command":"build/omp merge branchless data/example/a.u64 data/example/b.u64 --threads 3 --trace-json -","value_type":"uint32","r":10,"s":10,"p":3,"block_dim":0,"copy":false,"ca":4,"cb":4,"a":[[54123,9],[55082,8],[56938,7],[58871,6],[59224,5],[60024,4],[65343,3],[66362,2],[73072,1],[111718,0]],"b":[[71921,19],[73060,18],[74394,17],[77444,16],[83035,15],[84698,14],[99083,13],[106234,12],[135121,11],[163456,10]],"pivots":[{"i":1,"a":4,"b":4},{"i":2,"a":8,"b":8}],"v":[{"key":[58871,6],"k":1,"list":"A"},{"key":[66362,2],"k":2,"list":"A"},{"key":[77444,16],"k":1,"list":"B"},{"key":[106234,12],"k":2,"list":"B"}],"q":[[1,1],[8,1],[10,8],[11,11]],"processors":[{"i":1,"thread":0,"c":[1,8]},{"i":2,"thread":1,"c":[8,17]},{"i":3,"thread":2,"c":[17,21]}],"c":[{"key":[54123,9],"from":"a","pos":1,"proc":1},{"key":[55082,8],"from":"a","pos":2,"proc":1},{"key":[56938,7],"from":"a","pos":3,"proc":1},{"key":[58871,6],"from":"a","pos":4,"proc":1},{"key":[59224,5],"from":"a","pos":5,"proc":1},{"key":[60024,4],"from":"a","pos":6,"proc":1},{"key":[65343,3],"from":"a","pos":7,"proc":1},{"key":[66362,2],"from":"a","pos":8,"proc":2},{"key":[71921,19],"from":"b","pos":1,"proc":2},{"key":[73060,18],"from":"b","pos":2,"proc":2},{"key":[73072,1],"from":"a","pos":9,"proc":2},{"key":[74394,17],"from":"b","pos":3,"proc":2},{"key":[77444,16],"from":"b","pos":4,"proc":2},{"key":[83035,15],"from":"b","pos":5,"proc":2},{"key":[84698,14],"from":"b","pos":6,"proc":2},{"key":[99083,13],"from":"b","pos":7,"proc":2},{"key":[106234,12],"from":"b","pos":8,"proc":3},{"key":[111718,0],"from":"a","pos":10,"proc":3},{"key":[135121,11],"from":"b","pos":9,"proc":3},{"key":[163456,10],"from":"b","pos":10,"proc":3}],"check":true,"id":"colombia-p3","title":"Spotify Colombia, 10 + 10, p = 3","about":"A = the first 10 Top-200 entries for Colombia on 2019-12-31, B = the same on 2020-12-31, merged by daily streams (the course's example). Hover a key to see the song.","value_name":"daily streams","records":{"0":{"label":"Tusa · KAROL G, Nicki Minaj","detail":"Colombia, 2019-12-31, rank 1"},"1":{"label":"Fantasias · Rauw Alejandro, Farruko","detail":"Colombia, 2019-12-31, rank 2"},"2":{"label":"RITMO (Bad Boys For Life) · Black Eyed Peas, J Balvin","detail":"Colombia, 2019-12-31, rank 3"},"3":{"label":"Sigues Con El · Dímelo Flow, Arcangel, Sech","detail":"Colombia, 2019-12-31, rank 4"},"4":{"label":"Dance Monkey · Tones And I","detail":"Colombia, 2019-12-31, rank 5"},"5":{"label":"Blanco · J Balvin","detail":"Colombia, 2019-12-31, rank 6"},"6":{"label":"LA CANCIÓN · J Balvin, Bad Bunny","detail":"Colombia, 2019-12-31, rank 7"},"7":{"label":"China · Anuel AA, Daddy Yankee, KAROL G, J Balvin, Ozuna","detail":"Colombia, 2019-12-31, rank 8"},"8":{"label":"Vete · Bad Bunny","detail":"Colombia, 2019-12-31, rank 9"},"9":{"label":"Hola - Remix · Dalex, Lenny Tavárez, Chencho Corleone, Juhn, Dímelo Flow","detail":"Colombia, 2019-12-31, rank 10"},"10":{"label":"DÁKITI · Bad Bunny, Jhay Cortez","detail":"Colombia, 2020-12-31, rank 1"},"11":{"label":"BICHOTA · KAROL G","detail":"Colombia, 2020-12-31, rank 2"},"12":{"label":"Hawái · Maluma","detail":"Colombia, 2020-12-31, rank 3"},"13":{"label":"LA NOCHE DE ANOCHE · Bad Bunny, ROSALÍA","detail":"Colombia, 2020-12-31, rank 4"},"14":{"label":"La Nota · Manuel Turizo, Rauw Alejandro, Myke Towers","detail":"Colombia, 2020-12-31, rank 5"},"15":{"label":"Reloj · Rauw Alejandro, Anuel AA","detail":"Colombia, 2020-12-31, rank 6"},"16":{"label":"Vida de Rico · Camilo","detail":"Colombia, 2020-12-31, rank 7"},"17":{"label":"Una Locura · Ozuna, J Balvin, Chencho Corleone","detail":"Colombia, 2020-12-31, rank 8"},"18":{"label":"Hecha Pa' Mi · Boza","detail":"Colombia, 2020-12-31, rank 9"},"19":{"label":"La Curiosidad · Jay Wheeler, DJ Nelson, Myke Towers","detail":"Colombia, 2020-12-31, rank 10"}}},{"format":"crew-merge-trace","version":1,"command":"build/omp merge branchless data/example/a.u64 data/example/b.u64 --threads 4 --trace-json -","value_type":"uint32","r":10,"s":10,"p":4,"block_dim":0,"copy":false,"ca":3,"cb":3,"a":[[54123,9],[55082,8],[56938,7],[58871,6],[59224,5],[60024,4],[65343,3],[66362,2],[73072,1],[111718,0]],"b":[[71921,19],[73060,18],[74394,17],[77444,16],[83035,15],[84698,14],[99083,13],[106234,12],[135121,11],[163456,10]],"pivots":[{"i":1,"a":3,"b":3},{"i":2,"a":6,"b":6},{"i":3,"a":9,"b":9}],"v":[{"key":[56938,7],"k":1,"list":"A"},{"key":[60024,4],"k":2,"list":"A"},{"key":[73072,1],"k":3,"list":"A"},{"key":[74394,17],"k":1,"list":"B"},{"key":[84698,14],"k":2,"list":"B"},{"key":[135121,11],"k":3,"list":"B"}],"q":[[1,1],[6,1],[10,3],[11,9],[11,11]],"processors":[{"i":1,"thread":0,"c":[1,6]},{"i":2,"thread":1,"c":[6,12]},{"i":3,"thread":2,"c":[12,19]},{"i":4,"thread":3,"c":[19,21]}],"c":[{"key":[54123,9],"from":"a","pos":1,"proc":1},{"key":[55082,8],"from":"a","pos":2,"proc":1},{"key":[56938,7],"from":"a","pos":3,"proc":1},{"key":[58871,6],"from":"a","pos":4,"proc":1},{"key":[59224,5],"from":"a","pos":5,"proc":1},{"key":[60024,4],"from":"a","pos":6,"proc":2},{"key":[65343,3],"from":"a","pos":7,"proc":2},{"key":[66362,2],"from":"a","pos":8,"proc":2},{"key":[71921,19],"from":"b","pos":1,"proc":2},{"key":[73060,18],"from":"b","pos":2,"proc":2},{"key":[73072,1],"from":"a","pos":9,"proc":2},{"key":[74394,17],"from":"b","pos":3,"proc":3},{"key":[77444,16],"from":"b","pos":4,"proc":3},{"key":[83035,15],"from":"b","pos":5,"proc":3},{"key":[84698,14],"from":"b","pos":6,"proc":3},{"key":[99083,13],"from":"b","pos":7,"proc":3},{"key":[106234,12],"from":"b","pos":8,"proc":3},{"key":[111718,0],"from":"a","pos":10,"proc":3},{"key":[135121,11],"from":"b","pos":9,"proc":4},{"key":[163456,10],"from":"b","pos":10,"proc":4}],"check":true,"id":"colombia-p4","title":"Spotify Colombia, 10 + 10, p = 4","about":"A = the first 10 Top-200 entries for Colombia on 2019-12-31, B = the same on 2020-12-31, merged by daily streams (the course's example). Hover a key to see the song. With p = 4, processor 4 starts at Q(4) = (11, 9): A is used up, so it writes only keys of B.","value_name":"daily streams","records":{"0":{"label":"Tusa · KAROL G, Nicki Minaj","detail":"Colombia, 2019-12-31, rank 1"},"1":{"label":"Fantasias · Rauw Alejandro, Farruko","detail":"Colombia, 2019-12-31, rank 2"},"2":{"label":"RITMO (Bad Boys For Life) · Black Eyed Peas, J Balvin","detail":"Colombia, 2019-12-31, rank 3"},"3":{"label":"Sigues Con El · Dímelo Flow, Arcangel, Sech","detail":"Colombia, 2019-12-31, rank 4"},"4":{"label":"Dance Monkey · Tones And I","detail":"Colombia, 2019-12-31, rank 5"},"5":{"label":"Blanco · J Balvin","detail":"Colombia, 2019-12-31, rank 6"},"6":{"label":"LA CANCIÓN · J Balvin, Bad Bunny","detail":"Colombia, 2019-12-31, rank 7"},"7":{"label":"China · Anuel AA, Daddy Yankee, KAROL G, J Balvin, Ozuna","detail":"Colombia, 2019-12-31, rank 8"},"8":{"label":"Vete · Bad Bunny","detail":"Colombia, 2019-12-31, rank 9"},"9":{"label":"Hola - Remix · Dalex, Lenny Tavárez, Chencho Corleone, Juhn, Dímelo Flow","detail":"Colombia, 2019-12-31, rank 10"},"10":{"label":"DÁKITI · Bad Bunny, Jhay Cortez","detail":"Colombia, 2020-12-31, rank 1"},"11":{"label":"BICHOTA · KAROL G","detail":"Colombia, 2020-12-31, rank 2"},"12":{"label":"Hawái · Maluma","detail":"Colombia, 2020-12-31, rank 3"},"13":{"label":"LA NOCHE DE ANOCHE · Bad Bunny, ROSALÍA","detail":"Colombia, 2020-12-31, rank 4"},"14":{"label":"La Nota · Manuel Turizo, Rauw Alejandro, Myke Towers","detail":"Colombia, 2020-12-31, rank 5"},"15":{"label":"Reloj · Rauw Alejandro, Anuel AA","detail":"Colombia, 2020-12-31, rank 6"},"16":{"label":"Vida de Rico · Camilo","detail":"Colombia, 2020-12-31, rank 7"},"17":{"label":"Una Locura · Ozuna, J Balvin, Chencho Corleone","detail":"Colombia, 2020-12-31, rank 8"},"18":{"label":"Hecha Pa' Mi · Boza","detail":"Colombia, 2020-12-31, rank 9"},"19":{"label":"La Curiosidad · Jay Wheeler, DJ Nelson, Myke Towers","detail":"Colombia, 2020-12-31, rank 10"}}},{"format":"crew-merge-trace","version":1,"command":"build/cuda merge data/example/a.u64 data/example/b.u64 --launch 2x2 --trace-json -","value_type":"uint32","r":10,"s":10,"p":4,"block_dim":2,"copy":false,"ca":3,"cb":3,"a":[[54123,9],[55082,8],[56938,7],[58871,6],[59224,5],[60024,4],[65343,3],[66362,2],[73072,1],[111718,0]],"b":[[71921,19],[73060,18],[74394,17],[77444,16],[83035,15],[84698,14],[99083,13],[106234,12],[135121,11],[163456,10]],"pivots":[{"i":1,"a":3,"b":3},{"i":2,"a":6,"b":6},{"i":3,"a":9,"b":9}],"v":[{"key":[56938,7],"k":1,"list":"A"},{"key":[60024,4],"k":2,"list":"A"},{"key":[73072,1],"k":3,"list":"A"},{"key":[74394,17],"k":1,"list":"B"},{"key":[84698,14],"k":2,"list":"B"},{"key":[135121,11],"k":3,"list":"B"}],"q":[[1,1],[6,1],[10,3],[11,9],[11,11]],"processors":[{"i":1,"thread":0,"c":[1,6]},{"i":2,"thread":1,"c":[6,12]},{"i":3,"thread":2,"c":[12,19]},{"i":4,"thread":3,"c":[19,21]}],"c":[{"key":[54123,9],"from":"a","pos":1,"proc":1},{"key":[55082,8],"from":"a","pos":2,"proc":1},{"key":[56938,7],"from":"a","pos":3,"proc":1},{"key":[58871,6],"from":"a","pos":4,"proc":1},{"key":[59224,5],"from":"a","pos":5,"proc":1},{"key":[60024,4],"from":"a","pos":6,"proc":2},{"key":[65343,3],"from":"a","pos":7,"proc":2},{"key":[66362,2],"from":"a","pos":8,"proc":2},{"key":[71921,19],"from":"b","pos":1,"proc":2},{"key":[73060,18],"from":"b","pos":2,"proc":2},{"key":[73072,1],"from":"a","pos":9,"proc":2},{"key":[74394,17],"from":"b","pos":3,"proc":3},{"key":[77444,16],"from":"b","pos":4,"proc":3},{"key":[83035,15],"from":"b","pos":5,"proc":3},{"key":[84698,14],"from":"b","pos":6,"proc":3},{"key":[99083,13],"from":"b","pos":7,"proc":3},{"key":[106234,12],"from":"b","pos":8,"proc":3},{"key":[111718,0],"from":"a","pos":10,"proc":3},{"key":[135121,11],"from":"b","pos":9,"proc":4},{"key":[163456,10],"from":"b","pos":10,"proc":4}],"check":true,"id":"colombia-gpu","title":"Same example on the GPU, 2 blocks × 2 threads","about":"build/cuda runs one PRAM processor per CUDA thread. The pivots, V, Q(i) and every segment are the same as with OpenMP and p = 4.","value_name":"daily streams","records":{"0":{"label":"Tusa · KAROL G, Nicki Minaj","detail":"Colombia, 2019-12-31, rank 1"},"1":{"label":"Fantasias · Rauw Alejandro, Farruko","detail":"Colombia, 2019-12-31, rank 2"},"2":{"label":"RITMO (Bad Boys For Life) · Black Eyed Peas, J Balvin","detail":"Colombia, 2019-12-31, rank 3"},"3":{"label":"Sigues Con El · Dímelo Flow, Arcangel, Sech","detail":"Colombia, 2019-12-31, rank 4"},"4":{"label":"Dance Monkey · Tones And I","detail":"Colombia, 2019-12-31, rank 5"},"5":{"label":"Blanco · J Balvin","detail":"Colombia, 2019-12-31, rank 6"},"6":{"label":"LA CANCIÓN · J Balvin, Bad Bunny","detail":"Colombia, 2019-12-31, rank 7"},"7":{"label":"China · Anuel AA, Daddy Yankee, KAROL G, J Balvin, Ozuna","detail":"Colombia, 2019-12-31, rank 8"},"8":{"label":"Vete · Bad Bunny","detail":"Colombia, 2019-12-31, rank 9"},"9":{"label":"Hola - Remix · Dalex, Lenny Tavárez, Chencho Corleone, Juhn, Dímelo Flow","detail":"Colombia, 2019-12-31, rank 10"},"10":{"label":"DÁKITI · Bad Bunny, Jhay Cortez","detail":"Colombia, 2020-12-31, rank 1"},"11":{"label":"BICHOTA · KAROL G","detail":"Colombia, 2020-12-31, rank 2"},"12":{"label":"Hawái · Maluma","detail":"Colombia, 2020-12-31, rank 3"},"13":{"label":"LA NOCHE DE ANOCHE · Bad Bunny, ROSALÍA","detail":"Colombia, 2020-12-31, rank 4"},"14":{"label":"La Nota · Manuel Turizo, Rauw Alejandro, Myke Towers","detail":"Colombia, 2020-12-31, rank 5"},"15":{"label":"Reloj · Rauw Alejandro, Anuel AA","detail":"Colombia, 2020-12-31, rank 6"},"16":{"label":"Vida de Rico · Camilo","detail":"Colombia, 2020-12-31, rank 7"},"17":{"label":"Una Locura · Ozuna, J Balvin, Chencho Corleone","detail":"Colombia, 2020-12-31, rank 8"},"18":{"label":"Hecha Pa' Mi · Boza","detail":"Colombia, 2020-12-31, rank 9"},"19":{"label":"La Curiosidad · Jay Wheeler, DJ Nelson, Myke Towers","detail":"Colombia, 2020-12-31, rank 10"}}},{"format":"crew-merge-trace","version":1,"command":"build/omp merge branchless data/synthetic/viz/a.u64 data/synthetic/viz/b.u64 --threads 5 --trace-json -","value_type":"uint32","r":18,"s":14,"p":5,"block_dim":0,"copy":false,"ca":4,"cb":3,"a":[[0,2],[0,9],[0,15],[0,16],[0,17],[2,14],[4,7],[4,10],[6,11],[6,13],[7,4],[8,5],[9,12],[10,0],[10,6],[12,1],[12,3],[15,8]],"b":[[2,28],[5,21],[5,23],[5,25],[6,30],[7,18],[7,26],[8,19],[8,20],[10,24],[10,29],[10,31],[15,22],[15,27]],"pivots":[{"i":1,"a":4,"b":3},{"i":2,"a":8,"b":6},{"i":3,"a":12,"b":9},{"i":4,"a":16,"b":12}],"v":[{"key":[0,16],"k":1,"list":"A"},{"key":[4,10],"k":2,"list":"A"},{"key":[5,23],"k":1,"list":"B"},{"key":[7,18],"k":2,"list":"B"},{"key":[8,5],"k":3,"list":"A"},{"key":[8,20],"k":3,"list":"B"},{"key":[10,31],"k":4,"list":"B"},{"key":[12,1],"k":4,"list":"A"}],"q":[[1,1],[8,2],[12,6],[13,9],[16,13],[19,15]],"processors":[{"i":1,"thread":0,"c":[1,9]},{"i":2,"thread":1,"c":[9,17]},{"i":3,"thread":2,"c":[17,21]},{"i":4,"thread":3,"c":[21,28]},{"i":5,"thread":4,"c":[28,33]}],"c":[{"key":[0,2],"from":"a","pos":1,"proc":1},{"key":[0,9],"from":"a","pos":2,"proc":1},{"key":[0,15],"from":"a","pos":3,"proc":1},{"key":[0,16],"from":"a","pos":4,"proc":1},{"key":[0,17],"from":"a","pos":5,"proc":1},{"key":[2,14],"from":"a","pos":6,"proc":1},{"key":[2,28],"from":"b","pos":1,"proc":1},{"key":[4,7],"from":"a","pos":7,"proc":1},{"key":[4,10],"from":"a","pos":8,"proc":2},{"key":[5,21],"from":"b","pos":2,"proc":2},{"key":[5,23],"from":"b","pos":3,"proc":2},{"key":[5,25],"from":"b","pos":4,"proc":2},{"key":[6,11],"from":"a","pos":9,"proc":2},{"key":[6,13],"from":"a","pos":10,"proc":2},{"key":[6,30],"from":"b","pos":5,"proc":2},{"key":[7,4],"from":"a","pos":11,"proc":2},{"key":[7,18],"from":"b","pos":6,"proc":3},{"key":[7,26],"from":"b","pos":7,"proc":3},{"key":[8,5],"from":"a","pos":12,"proc":3},{"key":[8,19],"from":"b","pos":8,"proc":3},{"key":[8,20],"from":"b","pos":9,"proc":4},{"key":[9,12],"from":"a","pos":13,"proc":4},{"key":[10,0],"from":"a","pos":14,"proc":4},{"key":[10,6],"from":"a","pos":15,"proc":4},{"key":[10,24],"from":"b","pos":10,"proc":4},{"key":[10,29],"from":"b","pos":11,"proc":4},{"key":[10,31],"from":"b","pos":12,"proc":4},{"key":[12,1],"from":"a","pos":16,"proc":5},{"key":[12,3],"from":"a","pos":17,"proc":5},{"key":[15,8],"from":"a","pos":18,"proc":5},{"key":[15,22],"from":"b","pos":13,"proc":5},{"key":[15,27],"from":"b","pos":14,"proc":5}],"check":true,"id":"ties-p5","title":"Synthetic, 18 + 14 keys with many equal values, p = 5","about":"Values from 0 to 15, so many are equal. Each key also carries its original index (shown as #index), which breaks every tie, so all keys are distinct, as CREW MERGE requires (see docs/keys.md).","value_name":"value"}]</script>
+<!-- traces:end -->
+
+<script>
+"use strict";
+
+// ---------- data ----------
+const embedded = JSON.parse(document.getElementById("traces").textContent);
+const SPEEDS = [2600, 1700, 1100, 650, 350];     // ms per step
+const N_COLORS = 8;
+
+let T = null;          // current trace, with derived fields
+let steps = [];        // [{stage, t}]
+let cur = 0;
+let timer = null;
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, parent) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (parent) parent.appendChild(e);
+  return e;
+};
+
+// Stages of the walkthrough.
+const S_INPUT = 0, S_PIVOTS = 1, S_V = 2, S_SPLIT = 3, S_MERGE = 4, S_DONE = 5;
+
+function procColor(i) {
+  // Eight fixed categorical slots. Past eight, the slots repeat with a texture
+  // (see procTexture), so processor i is hue x texture and neighbours differ.
+  return `var(--p${(i - 1) % N_COLORS + 1})`;
+}
+function procTexture(i) {
+  const v = Math.floor((i - 1) / N_COLORS) % 3;
+  if (v === 0) return "none";
+  const angle = v === 1 ? 45 : -45;
+  return `repeating-linear-gradient(${angle}deg, var(--stripe) 0 2px, transparent 2px 6px)`;
+}
+function paint(e, i) {
+  e.style.setProperty("--pc", procColor(i));
+  e.style.setProperty("--tex", procTexture(i));
+}
+
+// ---------- formatting ----------
+function fmtValue(v) {
+  if (T.value_type === "float32") {
+    if (!isFinite(v)) return String(v);
+    return Number.isInteger(v) ? String(v) : String(+v.toPrecision(4));
+  }
+  if (T.compact) {
+    const a = Math.abs(v);
+    if (a >= 1e9) return +(v / 1e9).toPrecision(4) + "G";
+    if (a >= 1e6) return +(v / 1e6).toPrecision(4) + "M";
+    if (a >= 1e3) return +(v / 1e3).toPrecision(4) + "k";
+  }
+  return v.toLocaleString("en-US");
+}
+const fmtFull = (v) => (T.value_type === "float32" ? String(v) : v.toLocaleString("en-US"));
+const keyText = (k) => `${fmtFull(k[0])}#${k[1]}`;
+const sub = (s) => `<sub>${s}</sub>`;
+const name = (list, pos) => `${list}${sub(pos)}`;
+const pname = (list, i) => `${list}′${sub(i)}`;
+const chip = (i) => `<span class="chip" style="--pc:${procColor(i)};--tex:${procTexture(i)}"></span>`;
+
+// ---------- preparing a trace ----------
+function prepare(t) {
+  if (t.format !== "crew-merge-trace" || t.version !== 1) throw new Error("not a crew-merge-trace (version 1) file");
+  const n = t.r + t.s, p = t.p;
+  t.n = n;
+  t.multi = p > 1 && !t.copy;
+  // Per processor: segment of C, of A and of B (half-open, 1-based).
+  t.P = t.processors.map((pr, idx) => {
+    const i = idx + 1;
+    const o = { i, thread: pr.thread, k0: pr.c[0], k1: pr.c[1] };
+    if (!t.copy) {
+      o.x0 = t.q[i - 1][0]; o.y0 = t.q[i - 1][1]; o.x1 = t.q[i][0]; o.y1 = t.q[i][1];
+    } else if (t.r) {
+      o.x0 = o.k0; o.x1 = o.k1; o.y0 = o.y1 = 1;
+    } else {
+      o.y0 = o.k0; o.y1 = o.k1; o.x0 = o.x1 = 1;
+    }
+    o.len = o.k1 - o.k0;
+    return o;
+  });
+  t.L = Math.max(0, ...t.P.map((o) => o.len));
+  // When each key of C is written (its rank in its processor's segment), and
+  // the reverse map from a source position to its place in C.
+  t.when = new Array(n + 1);
+  t.whereA = new Array(t.r + 1); t.whereB = new Array(t.s + 1);
+  t.c.forEach((c, j) => {
+    const k = j + 1;
+    t.when[k] = k - t.P[c.proc - 1].k0 + 1;
+    (c.from === "a" ? t.whereA : t.whereB)[c.pos] = k;
+  });
+  // Who owns each a_x / b_y.
+  t.ownA = new Array(t.r + 1); t.ownB = new Array(t.s + 1);
+  for (const o of t.P) {
+    for (let x = o.x0; x < o.x1; x++) t.ownA[x] = o.i;
+    for (let y = o.y0; y < o.y1; y++) t.ownB[y] = o.i;
+  }
+  // Pivot labels: position in A/B -> [i, ...]
+  t.pivA = {}; t.pivB = {};
+  (t.pivots || []).forEach((pv) => {
+    (t.pivA[pv.a] = t.pivA[pv.a] || []).push(pv.i);
+    (t.pivB[pv.b] = t.pivB[pv.b] || []).push(pv.i);
+  });
+  const vals = [...t.a, ...t.b].map((k) => k[0]);
+  t.ties = new Set(vals).size < vals.length;
+  t.compact = t.value_type !== "float32" && Math.max(0, ...vals.map(Math.abs)) >= 1e5;
+  t.value_name = t.value_name || "value";
+  return t;
+}
+
+function buildSteps() {
+  steps = [{ stage: S_INPUT }];
+  if (T.multi) steps.push({ stage: S_PIVOTS }, { stage: S_V });
+  steps.push({ stage: S_SPLIT });
+  for (let t = 1; t <= T.L; t++) steps.push({ stage: S_MERGE, t });
+  steps.push({ stage: S_DONE });
+}
+
+// ---------- layout ----------
+const G = {};   // geometry
+function layout() {
+  const stageW = $("stage").clientWidth;
+  const LABEL = 72;
+  const cols = Math.max(T.n, 2 * T.p - 2, 1);
+  // Pitch = cell + gap; below 3 px a cell the stage scrolls sideways.
+  const pitch = Math.max(3, Math.min(67, (stageW - LABEL - 4) / cols));
+  const gap = pitch >= 13 ? 3 : pitch >= 5 ? 1 : 0.5;
+  const w = pitch - gap;
+  G.w = w; G.gap = gap; G.pitch = pitch; G.label = LABEL;
+  G.thin = pitch < 8;
+  G.h = T.ties || T.value_type === "float32" ? 42 : 36;
+  if (w < 30) G.h = 30;
+  G.tiny = w < 30;
+  const top = 34;
+  G.yA = top;
+  G.yB = G.yA + G.h + 58;
+  G.yV = G.yB + G.h + 58;
+  G.yC = T.multi ? G.yV + G.h + 58 : G.yV;   // no V row: C moves up
+  G.height = G.yC + G.h + 46;
+  G.width = LABEL + cols * G.pitch + 24;
+}
+const xAt = (pos) => G.label + (pos - 1) * G.pitch;   // 1-based column -> x
+
+// ---------- building the DOM for a trace ----------
+let D = {};
+function build() {
+  const cv = $("canvas");
+  cv.innerHTML = "";
+  layout();
+  cv.style.width = G.width + "px";
+  cv.style.height = G.height + "px";
+  D = { a: [], b: [], v: [], c: [], segC: [], segLabC: [], qMarks: [], qLabels: [],
+        pivTag: [], vTag: [] };
+  const tags = G.pitch >= 26;   // pivot names above cells, if they fit
+
+  const rowLabel = (txt, small, y) => {
+    const r = el("div", "rowlabel", cv);
+    r.style.top = y + "px"; r.style.height = G.h + "px";
+    r.innerHTML = `${txt}<small>${small}</small>`;
+  };
+  rowLabel("A", `r = ${T.r}`, G.yA);
+  rowLabel("B", `s = ${T.s}`, G.yB);
+  if (T.multi) rowLabel("V", `2p−2 = ${2 * T.p - 2}`, G.yV);
+  rowLabel("C", `n = ${T.n}`, G.yC);
+
+  const every = G.pitch >= 22 ? 1 : G.pitch >= 10 ? 5 : G.pitch >= 4 ? 10 : 50;
+  const indices = (count, y, pivots) => {
+    for (let pos = 1; pos <= count; pos++) {
+      if (pos !== 1 && pos % every && !(pivots && pivots[pos])) continue;
+      const d = el("div", "idx", cv);
+      d.style.left = xAt(pos) + "px"; d.style.width = G.w + "px"; d.style.top = y - 17 + "px";
+      d.textContent = pos;
+    }
+  };
+  indices(T.r, G.yA, null);
+  indices(T.s, G.yB, null);
+  indices(T.n, G.yC, null);
+
+  // Empty slots for C and V.
+  for (let k = 1; k <= T.n && !G.thin; k++) {
+    const s = el("div", "slot", cv);
+    Object.assign(s.style, { left: xAt(k) + "px", top: G.yC + "px", width: G.w + "px", height: G.h + "px" });
+  }
+  if (T.multi && !G.thin) for (let k = 1; k <= 2 * T.p - 2; k++) {
+    const s = el("div", "slot", cv);
+    Object.assign(s.style, { left: xAt(k) + "px", top: G.yV + "px", width: G.w + "px", height: G.h + "px" });
+  }
+
+  // Segment outlines in C, Q markers in A and B.
+  const segEnds = [-Infinity, -Infinity];
+  for (const o of T.P) {
+    const pc = procColor(o.i);
+    if (o.len > 0) {
+      const s = el("div", "seg", cv);
+      s.style.setProperty("--pc", pc);
+      Object.assign(s.style, { left: xAt(o.k0) - 2 + "px", top: G.yC - 2 + "px",
+        width: o.len * G.pitch - G.gap + 4 + "px", height: G.h + 4 + "px" });
+      D.segC[o.i] = s;
+    }
+    if (o.len > 0) {      // a processor with nothing to write is listed in the table only
+      const lab = el("div", "seglabel", cv);
+      paint(lab, o.i);
+      const mid = xAt(o.k0) + (o.len * G.pitch - G.gap) / 2;
+      lab.innerHTML = `<i></i>P${o.i}`;
+      // Centred under the segment, on a second line if it would touch the
+      // previous label, left out if both lines are taken (the table has it).
+      const half = lab.offsetWidth / 2 + 3;
+      let line = segEnds[0] <= mid - half ? 0 : segEnds[1] <= mid - half ? 1 : -1;
+      if (line < 0) { lab.remove(); continue; }
+      Object.assign(lab.style, { left: mid - half + 3 + "px", top: G.yC + G.h + 8 + 15 * line + "px" });
+      segEnds[line] = mid + half;
+      D.segLabC[o.i] = lab;
+    }
+
+  }
+
+  // Q markers in A and B: one per distinct start position. Processors that
+  // share one (those with nothing to read from that list) share the marker,
+  // coloured as the last of them, the one that reads from there.
+  if (!T.copy && T.multi) {
+    for (const [list, key, y, coord] of [["A", "x0", G.yA, "x"], ["B", "y0", G.yB, "y"]]) {
+      const groups = new Map();
+      for (const o of T.P.slice(1)) {
+        if (!groups.has(o[key])) groups.set(o[key], []);
+        groups.get(o[key]).push(o.i);
+      }
+      const ends = [];
+      for (const [pos, ids] of groups) {
+        const last = ids[ids.length - 1];
+        const x = xAt(pos) - G.gap / 2 - 1;
+        const m = el("div", "qmark", cv);
+        m.style.setProperty("--pc", procColor(last));
+        Object.assign(m.style, { left: x + "px", top: y - 6 + "px", height: G.h + 12 + "px" });
+        D.qMarks.push(m);
+        const l = el("div", "qlabel", cv);
+        const who = ids.length === 1 ? `Q(${ids[0]})` : `Q(${ids[0]})…Q(${last})`;
+        l.innerHTML = `${who}: ${coord} = ${pos}`;
+        // A label that would overlap the previous one goes one line lower;
+        // past two lines it is left out (the table has every Q(i)).
+        let line = 0;
+        while (ends[line] !== undefined && ends[line] > x) line++;
+        if (line > 1) { l.remove(); continue; }
+        Object.assign(l.style, { left: x + 4 + "px", top: y + G.h + 6 + 13 * line + "px" });
+        ends[line] = x + 4 + l.offsetWidth + 8;
+        D.qLabels.push(l);
+      }
+    }
+  }
+
+  // Cells of A and B.
+  const mk = (key, cls) => {
+    const c = el("div", "cell " + cls + (G.tiny ? " tiny" : "") + (G.thin ? " thin" : ""), cv);
+    c.style.width = G.w + "px"; c.style.height = G.h + "px";
+    c.innerHTML = `<span class="val">${fmtValue(key[0])}</span>` + (T.ties || T.value_type === "float32" ? `<span class="ix">#${key[1]}</span>` : "");
+    return c;
+  };
+  T.a.forEach((key, j) => {
+    const c = mk(key, "acell"); c.dataset.list = "a"; c.dataset.pos = j + 1;
+    c.style.transform = `translate(${xAt(j + 1)}px, ${G.yA}px)`;
+    D.a[j + 1] = c;
+  });
+  T.b.forEach((key, j) => {
+    const c = mk(key, "bcell"); c.dataset.list = "b"; c.dataset.pos = j + 1;
+    c.style.transform = `translate(${xAt(j + 1)}px, ${G.yB}px)`;
+    D.b[j + 1] = c;
+  });
+
+  // Pivot tags above A and B.
+  for (const [piv, y, list] of [[T.pivA, G.yA, "a"], [T.pivB, G.yB, "b"]]) {
+    for (const pos in piv) {
+      if (!tags) break;
+      const tg = el("div", "tag", cv);
+      Object.assign(tg.style, { left: xAt(+pos) - 20 + "px", width: G.w + 40 + "px", top: y - 30 + "px" });
+      const ids = piv[pos];   // clamped pivots can share a position
+      tg.innerHTML = ids.length > 2 ? `${pname(list, ids[0])}…${pname(list, ids[ids.length - 1])}` : ids.map((i) => pname(list, i)).join(" ");
+      D.pivTag.push(tg);
+    }
+  }
+
+  // V cells start on top of their pivot and fly to V.
+  if (T.multi) T.v.forEach((v, j) => {
+    const k = j + 1;
+    const c = mk(v.key, "vcell"); c.dataset.list = "v"; c.dataset.pos = k;
+    if (k % 2 === 0) c.classList.add("split");
+    const pv = T.pivots[v.k - 1];
+    c._from = v.list === "A" ? [xAt(pv.a), G.yA] : [xAt(pv.b), G.yB];
+    c._to = [xAt(k), G.yV];
+    D.v[k] = c;
+    if (!tags) return;
+    const tg = el("div", "tag", cv);
+    Object.assign(tg.style, { left: xAt(k) - 20 + "px", width: G.w + 40 + "px", top: G.yV - 18 + "px" });
+    tg.innerHTML = pname(v.list.toLowerCase(), v.k);
+    D.vTag[k] = tg;
+  });
+
+  // C cells start on top of their source key and fly to C.
+  T.c.forEach((c, j) => {
+    const k = j + 1;
+    const e = mk(c.key, "ccell"); e.dataset.list = "c"; e.dataset.pos = k;
+    paint(e, c.proc);
+    e._from = [xAt(c.pos), c.from === "a" ? G.yA : G.yB];
+    e._to = [xAt(k), G.yC];
+    D.c[k] = e;
+  });
+
+  buildTable();
+}
+
+function buildTable() {
+  const gpu = T.block_dim > 0;
+  const rows = [`<tr><th>processor</th><th>${gpu ? "block, thread" : "OpenMP thread"}</th>${T.copy ? "" : "<th>Q(i) = (x, y)</th><th>stops at</th>"}<th>reads</th><th>writes</th><th>keys</th></tr>`];
+  for (const o of T.P) {
+    const th = gpu ? `${Math.floor(o.thread / T.block_dim)}, ${o.thread % T.block_dim}` : o.thread;
+    const reads = [];
+    if (o.x1 > o.x0) reads.push(o.x1 - o.x0 === 1 ? name("a", o.x0) : `${name("a", o.x0)}…${name("a", o.x1 - 1)}`);
+    if (o.y1 > o.y0) reads.push(o.y1 - o.y0 === 1 ? name("b", o.y0) : `${name("b", o.y0)}…${name("b", o.y1 - 1)}`);
+    const writes = o.len ? (o.len === 1 ? name("c", o.k0) : `${name("c", o.k0)}…${name("c", o.k1 - 1)}`) : "nothing";
+    const stop = T.copy ? "" : o.i < T.p ? `V[${2 * o.i}] = ${pname(T.v[2 * o.i - 1].list.toLowerCase(), T.v[2 * o.i - 1].k)}` : "end of A and B";
+    rows.push(`<tr data-proc="${o.i}"><td>${chip(o.i)}P${o.i}</td><td>${th}</td>` +
+      (T.copy ? "" : `<td>(${o.x0}, ${o.y0})</td><td>${stop}</td>`) +
+      `<td>${reads.join(" and ") || "nothing"}</td><td>${writes}</td><td>${o.len}</td></tr>`);
+  }
+  $("procs").innerHTML = rows.join("");
+}
+
+// ---------- rendering a step ----------
+function setXY(e, xy) { e.style.transform = `translate(${xy[0]}px, ${xy[1]}px)`; }
+const vis = (e, on) => e && e.classList.toggle("hidden", !on);
+
+function render() {
+  const st = steps[cur];
+  const stage = st.stage, t = st.t || 0;
+  const atLeast = (s) => stage >= s;
+  const written = (k) => stage === S_DONE || (stage === S_MERGE && T.when[k] <= t);
+  const now = (k) => stage === S_MERGE && T.when[k] === t;
+
+  // A and B: pivots, ownership, consumed keys.
+  for (const [list, cells, piv, own, where] of [["a", D.a, T.pivA, T.ownA, T.whereA], ["b", D.b, T.pivB, T.ownB, T.whereB]]) {
+    for (let pos = 1; pos < cells.length; pos++) {
+      const c = cells[pos];
+      const i = own[pos];
+      paint(c, i);
+      c.classList.toggle("pivot", (stage === S_PIVOTS || stage === S_V) && !!piv[pos]);
+      c.classList.toggle("owned", atLeast(S_SPLIT));
+      const k = where[pos];
+      c.classList.toggle("used", written(k) && !now(k) && stage !== S_DONE);
+      c.classList.toggle("now", now(k));
+    }
+  }
+  D.pivTag.forEach((tg) => vis(tg, stage === S_PIVOTS || stage === S_V));
+
+  // V
+  for (let k = 1; k < D.v.length; k++) {
+    const c = D.v[k];
+    const shown = atLeast(S_V);
+    setXY(c, shown ? c._to : c._from);
+    vis(c, shown);
+    vis(D.vTag[k], shown);
+    c.style.setProperty("--pc", "var(--text)");
+  }
+
+  // Q markers and segments
+  D.qMarks.forEach((m) => vis(m, atLeast(S_SPLIT)));
+  D.qLabels.forEach((l) => vis(l, atLeast(S_SPLIT) && stage < S_DONE));
+  for (const o of T.P) {
+    vis(D.segC[o.i], atLeast(S_SPLIT) && stage < S_DONE);
+    vis(D.segLabC[o.i], atLeast(S_SPLIT));
+  }
+
+  // C
+  for (let k = 1; k <= T.n; k++) {
+    const c = D.c[k];
+    const w = written(k);
+    setXY(c, w ? c._to : c._from);
+    vis(c, w);
+    c.classList.toggle("now", now(k));
+  }
+
+  // Text, progress, buttons
+  explain(st);
+  const pr = $("progress");
+  [...pr.children].forEach((s, j) => { s.className = j < cur ? "done" : j === cur ? "now" : ""; });
+  $("first").disabled = $("prev").disabled = cur === 0;
+  $("next").disabled = $("last").disabled = cur === steps.length - 1;
+  history.replaceState(null, "", `#trace=${encodeURIComponent(T.id || "loaded")}&step=${cur}`);
+}
+
+// ---------- the explanation of each step ----------
+const LIST_MAX = 12;
+function capped(items) {
+  if (items.length <= LIST_MAX) return items.join("");
+  return items.slice(0, LIST_MAX - 1).join("") + `<li>… and ${items.length - LIST_MAX + 1} more (see the table below)</li>`;
+}
+function qWhy(i) {
+  const v = T.v[2 * i - 3];          // V[2i-2], 0-based array
+  const o = T.P[i - 1];
+  const pv = pname(v.list.toLowerCase(), v.k);
+  if (v.list === "A") {
+    const yTxt = o.y0 > T.s ? `no b<sub>j</sub> exceeds it, so y = s + 1 = ${o.y0}` : `the first b<sub>j</sub> above it is ${name("b", o.y0)}`;
+    return `V[${2 * i - 2}] = ${pv} = ${name("a", o.x0)}, so x = ${o.x0}; ${yTxt}`;
+  }
+  const xTxt = o.x0 > T.r ? `no a<sub>j</sub> exceeds it, so x = r + 1 = ${o.x0}` : `the first a<sub>j</sub> above it is ${name("a", o.x0)}`;
+  return `V[${2 * i - 2}] = ${pv} = ${name("b", o.y0)}, so y = ${o.y0}; ${xTxt}`;
+}
+
+function explain(st) {
+  const p = T.p, r = T.r, s = T.s;
+  let title = "", html = "", where = "";
+  const total = steps.length;
+  where = `Step ${cur + 1} of ${total}`;
+  switch (st.stage) {
+    case S_INPUT:
+      title = "Two sorted lists";
+      html = `<p>A has r = ${r} keys and B has s = ${s}, both sorted by ${T.value_name}. We want C, all ${T.n} keys in order,
+        using p = ${p} processors that may read the same memory at once (a CREW PRAM). A single processor would need ${T.n} steps.</p>` +
+        (T.copy ? `<p>${r ? "B" : "A"} is empty, so C is just a copy of ${r ? "A" : "B"}, split into p chunks.</p>`
+          : p === 1 ? `<p>With p = 1 there is nothing to split: the one processor runs SEQUENTIAL MERGE.</p>`
+          : `<p>The idea: choose p − 1 keys from each list that cut the work into p pieces of about n/p keys, then let every processor merge its piece on its own.</p>`);
+      break;
+    case S_PIVOTS: {
+      const ca = T.ca, cb = T.cb;
+      const items = T.pivots.map((pv) => `<li>${chip(pv.i)}P${pv.i}: ${pname("a", pv.i)} = ${name("a", pv.a)} = ${keyText(T.a[pv.a - 1])}, ${pname("b", pv.i)} = ${name("b", pv.b)} = ${keyText(T.b[pv.b - 1])}</li>`);
+      title = "Step 1 · pivots";
+      html = `<p>⌈r/p⌉ = ⌈${r}/${p}⌉ = ${ca} and ⌈s/p⌉ = ⌈${s}/${p}⌉ = ${cb}. In parallel, processor i &lt; p reads
+        ${pname("a", "i")} = a[min(i·${ca}, ${r})] and ${pname("b", "i")} = b[min(i·${cb}, ${s})], the last key of the i-th block of each list.</p>
+        <ul class="list">${capped(items)}</ul>`;
+      break;
+    }
+    case S_V: {
+      title = "Step 2 · merge the pivots into V";
+      const ia = p - 1, vA = T.v.findIndex((v) => v.list === "A" && v.k === ia) + 1, ja = vA - ia + 1;
+      const jTxt = ja < p ? `the first B′ pivot above it is ${pname("b", ja)}, which gives j = ${ja}` : `no B′ pivot is above it, which gives j = p = ${p}`;
+      const evens = Array.from({ length: p - 1 }, (_, j) => `V[${2 * j + 2}]`);
+      const evenTxt = evens.length <= 3 ? evens.join(evens.length === 2 ? " and " : ", ") : `${evens[0]}, ${evens[1]}, …, ${evens[evens.length - 1]}`;
+      html = `<p>The 2p − 2 = ${2 * p - 2} pivots are merged into V. Each one finds its place by binary search among the other list's pivots, all in parallel:
+        ${pname("a", "i")} goes to V[i + j − 1], where j is the smallest index with ${pname("a", "i")} &lt; ${pname("b", "j")} (j = p if there is none), and the same for ${pname("b", "i")}.
+        For example ${pname("a", ia)}: ${jTxt} and the place V[${ia} + ${ja} − 1] = V[${vA}].</p>
+        <p>The even ${evens.length === 1 ? "entry" : "entries"} ${evenTxt} (thick borders) ${evens.length === 1 ? "is the cut point" : "are the cut points"}: processor i stops where V[2i] would go, and processor i + 1 starts there.</p>`;
+      break;
+    }
+    case S_SPLIT: {
+      title = T.copy ? "Split the copy" : "Step 3 · where each processor starts: Q(i)";
+      if (T.copy) {
+        html = `<p>Each processor copies a chunk of ⌈n/p⌉ = ${Math.ceil(T.n / p)} keys of ${r ? "A" : "B"}.</p>`;
+      } else if (p === 1) {
+        html = `<p>Q(1) = (1, 1): the only processor starts at a<sub>1</sub> and b<sub>1</sub> and merges everything.</p>`;
+      } else {
+        const items = capped(T.P.slice(1).map((o) => `<li>${chip(o.i)}Q(${o.i}) = (${o.x0}, ${o.y0}): ${qWhy(o.i)}</li>`));
+        html = `<p>Q(1) = (1, 1). For i ≥ 2, Q(i) = (x, y) comes from V[2i − 2]: the pivot's own list starts at the pivot, and the other list starts at its first key above the pivot (one more binary search).
+          Processor i then writes C from position x + y − 1, because exactly x − 1 keys of A and y − 1 of B come before it.</p>
+          <ul class="list">${items}</ul>`;
+      }
+      break;
+    }
+    case S_MERGE: {
+      const t = st.t;
+      title = `Merge, parallel step ${t} of ${T.L}`;
+      const items = T.P.filter((o) => o.len >= t).map((o) => {
+        const k = o.k0 + t - 1, c = T.c[k - 1];
+        return `<li>${chip(o.i)}P${o.i} writes ${name("c", k)} = ${keyText(c.key)} from ${name(c.from, c.pos)}</li>`;
+      });
+      const idle = T.P.filter((o) => o.len < t).map((o) => "P" + o.i);
+      const intro = T.copy ? `<p>Each processor copies its chunk of ${r ? "A" : "B"}, one key per step, all at the same time.</p>`
+        : p === 1 ? `<p>The one processor runs SEQUENTIAL MERGE: each step it takes the smaller of its next key of A and next key of B.</p>`
+        : `<p>Every processor runs SEQUENTIAL MERGE on its own piece, at the same time, with no communication. Each takes the smaller of its next key of A and next key of B, and stops when both are at least V[2i] (the last one runs to the end).</p>`;
+      html = (t === 1 ? intro : p === 1 ? "" :
+        `<p>${idle.length ? "Each processor that still has keys writes one." : "All processors write one key in this step."}</p>`) +
+        `<ul class="list">${capped(items)}</ul>` + (idle.length ? `<p class="keys">Done already: ${idle.length > 16 ? idle.length + " processors" : idle.join(", ")}.</p>` : "");
+      break;
+    }
+    case S_DONE: {
+      title = "C is sorted";
+      const lens = T.P.map((o) => o.len);
+      html = `<p>${T.check ? "The C program checked this run: C equals SEQUENTIAL MERGE, position by position." : "Warning: the trace says C differs from SEQUENTIAL MERGE."}
+        The merge took ${T.L} parallel steps, the size of the largest piece, instead of ${T.n} for one processor. Pieces: ${lens.join(", ")} keys.</p>
+        <p>Hover any key to see where it came from.${T.ties ? ` Equal ${T.value_name}s are in the order of their original row (#index), as the keys say.` : ""}</p>`;
+      break;
+    }
+  }
+  $("where").textContent = where;
+  $("steptitle").textContent = title;
+  $("steptext").innerHTML = html;
+}
+
+// ---------- tooltips ----------
+const tip = $("tip");
+function describe(list, pos) {
+  let key, lines = [];
+  const rec = (k) => (T.records && T.records[k[1]]) ? `<br>${T.records[k[1]].label}<br><span class="d">${T.records[k[1]].detail}</span>` : "";
+  if (list === "a" || list === "b") {
+    key = (list === "a" ? T.a : T.b)[pos - 1];
+    const k = (list === "a" ? T.whereA : T.whereB)[pos];
+    const i = (list === "a" ? T.ownA : T.ownB)[pos];
+    lines.push(`<b>${name(list, pos)}</b> = ${fmtFull(key[0])} <span class="d">(${T.value_name}, row ${key[1]})</span>${rec(key)}`);
+    lines.push(`<span class="d">merged by P${i} into ${name("c", k)}</span>`);
+    return { html: lines.join("<br>"), proc: i };
+  }
+  if (list === "v") {
+    const v = T.v[pos - 1];
+    key = v.key;
+    const pv = T.pivots[v.k - 1];
+    lines.push(`<b>V[${pos}]</b> = (${pname(v.list.toLowerCase(), v.k)}, ${v.k}, ${v.list}) = ${name(v.list.toLowerCase(), v.list === "A" ? pv.a : pv.b)}`);
+    lines.push(`${fmtFull(key[0])} <span class="d">(row ${key[1]})</span>`);
+    if (pos % 2 === 0) lines.push(`<span class="d">end of P${pos / 2}, start of P${pos / 2 + 1}</span>`);
+    return { html: lines.join("<br>"), proc: null };
+  }
+  const c = T.c[pos - 1];
+  lines.push(`<b>${name("c", pos)}</b> = ${fmtFull(c.key[0])} <span class="d">(${T.value_name}, row ${c.key[1]})</span>${rec(c.key)}`);
+  lines.push(`<span class="d">from ${name(c.from, c.pos)}, written by P${c.proc} in parallel step ${T.when[pos]}</span>`);
+  return { html: lines.join("<br>"), proc: c.proc };
+}
+
+let hlCells = [];
+function clearHl() {
+  hlCells.forEach((c) => c.classList.remove("hl"));
+  hlCells = [];
+  document.querySelectorAll("#procs tr.hl").forEach((r) => r.classList.remove("hl"));
+}
+$("canvas").addEventListener("mousemove", (ev) => {
+  const cell = ev.target.closest(".cell");
+  if (!cell || cell.classList.contains("hidden")) { tip.style.opacity = 0; clearHl(); return; }
+  const list = cell.dataset.list, pos = +cell.dataset.pos;
+  const d = describe(list, pos);
+  tip.innerHTML = d.html;
+  tip.style.opacity = 1;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 16;
+  if (x + tw > innerWidth - 8) x = ev.clientX - tw - 14;
+  if (y + th > innerHeight - 8) y = ev.clientY - th - 16;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+  clearHl();
+  // Highlight the key's source and destination.
+  const pair = [];
+  if (list === "c") {
+    const c = T.c[pos - 1];
+    pair.push(D.c[pos], (c.from === "a" ? D.a : D.b)[c.pos]);
+  } else if (list === "a" || list === "b") {
+    pair.push(cell);
+    const k = (list === "a" ? T.whereA : T.whereB)[pos];
+    if (!D.c[k].classList.contains("hidden")) pair.push(D.c[k]);
+  } else pair.push(cell);
+  pair.forEach((c) => c && c.classList.add("hl"));
+  hlCells = pair;
+  if (d.proc) { const row = document.querySelector(`#procs tr[data-proc="${d.proc}"]`); if (row) row.classList.add("hl"); }
+});
+$("canvas").addEventListener("mouseleave", () => { tip.style.opacity = 0; clearHl(); });
+
+// ---------- controls ----------
+function go(j) {
+  cur = Math.max(0, Math.min(steps.length - 1, j));
+  render();
+}
+function stop() {
+  clearInterval(timer); timer = null;
+  $("play").innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><path d="M3 2v10l8-5z"/></svg>Play';
+}
+function play() {
+  if (timer) { stop(); return; }
+  if (cur === steps.length - 1) go(0);
+  $("play").innerHTML = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" fill="currentColor"><rect x="3" y="2" width="3" height="10"/><rect x="8" y="2" width="3" height="10"/></svg>Pause';
+  timer = setInterval(() => {
+    if (cur >= steps.length - 1) { stop(); return; }
+    go(cur + 1);
+  }, SPEEDS[+$("speed").value]);
+}
+$("first").onclick = () => { stop(); go(0); };
+$("prev").onclick = () => { stop(); go(cur - 1); };
+$("next").onclick = () => { stop(); go(cur + 1); };
+$("last").onclick = () => { stop(); go(steps.length - 1); };
+$("play").onclick = play;
+$("speed").oninput = () => { if (timer) { stop(); play(); } };
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.tagName === "SELECT" || ev.target.tagName === "INPUT" || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  if (ev.target.tagName === "BUTTON" && (ev.key === " " || ev.key === "Enter")) return;   // the button's own click
+  if (ev.key === "ArrowRight") { stop(); go(cur + 1); }
+  else if (ev.key === "ArrowLeft") { stop(); go(cur - 1); }
+  else if (ev.key === "Home") { stop(); go(0); }
+  else if (ev.key === "End") { stop(); go(steps.length - 1); }
+  else if (ev.key === " ") { ev.preventDefault(); play(); }
+  else return;
+});
+
+function load(trace, step) {
+  stop();
+  try {
+    T = prepare(trace);
+  } catch (e) {
+    alert("Can't show this file: " + e.message);
+    return false;
+  }
+  buildSteps();
+  $("about").textContent = T.about || "";
+  $("cmd").innerHTML = `Recorded with <code>${T.command.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch]))}</code>` +
+    ` · check: <span class="ok">${T.check ? "C equals SEQUENTIAL MERGE" : "FAILED"}</span>`;
+  const pr = $("progress");
+  pr.innerHTML = "";
+  steps.forEach((_, j) => { const s = el("span", "", pr); s.title = `step ${j + 1}`; s.onclick = () => { stop(); go(j); }; });
+  // Build without animating the first placement.
+  build();
+  cur = Math.max(0, Math.min(steps.length - 1, step || 0));
+  const cells = document.querySelectorAll(".cell, .seg, .tag, .qmark, .qlabel, .seglabel");
+  cells.forEach((c) => (c.style.transition = "none"));
+  render();
+  void document.body.offsetHeight;
+  cells.forEach((c) => (c.style.transition = ""));
+  return true;
+}
+
+// Picker: embedded traces, plus one loaded from a file.
+const pick = $("pick");
+function fillPicker(extra) {
+  pick.innerHTML = "";
+  embedded.forEach((t, j) => { const o = el("option", "", pick); o.value = j; o.textContent = t.title || `trace ${j + 1}`; });
+  if (extra) { const o = el("option", "", pick); o.value = "file"; o.textContent = extra; }
+}
+let loaded = null;
+pick.onchange = () => {
+  if (pick.value === "file") load(loaded, 0);
+  else load(embedded[+pick.value], 0);
+};
+function openFile(file) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    let t;
+    try { t = JSON.parse(rd.result); } catch (e) { alert("Not JSON: " + e.message); return; }
+    t.id = "loaded";
+    t.title = t.title || `${file.name} (r = ${t.r}, s = ${t.s}, p = ${t.p})`;
+    if (load(t, 0)) { loaded = t; fillPicker(t.title); pick.value = "file"; }
+  };
+  rd.readAsText(file);
+}
+$("file").onchange = (ev) => { if (ev.target.files[0]) openFile(ev.target.files[0]); ev.target.value = ""; };
+document.addEventListener("dragover", (ev) => { ev.preventDefault(); document.body.classList.add("drop"); });
+document.addEventListener("dragleave", (ev) => { if (!ev.relatedTarget) document.body.classList.remove("drop"); });
+document.addEventListener("drop", (ev) => {
+  ev.preventDefault(); document.body.classList.remove("drop");
+  if (ev.dataTransfer.files[0]) openFile(ev.dataTransfer.files[0]);
+});
+
+let resizeTimer = null;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (T) load(T === loaded ? loaded : T, cur); }, 150);
+});
+
+// Start: #trace=<id or number>&step=<n>
+(function start() {
+  fillPicker(null);
+  const h = new URLSearchParams(location.hash.slice(1));
+  let j = 0;
+  const want = h.get("trace");
+  if (want !== null) {
+    const byId = embedded.findIndex((t) => t.id === want);
+    j = byId >= 0 ? byId : Math.max(0, Math.min(embedded.length - 1, (+want || 1) - 1));
+  }
+  if (!embedded.length) {
+    $("steptitle").textContent = "No embedded traces";
+    $("steptext").innerHTML = "<p>Run <code>.venv/bin/python viz/build.py</code>, or load a file written by <code>--trace-json</code>.</p>";
+    return;
+  }
+  pick.value = j;
+  load(embedded[j], +h.get("step") || 0);
+})();
+</script>
+</body>
+</html>
